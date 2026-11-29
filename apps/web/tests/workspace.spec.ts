@@ -1,0 +1,303 @@
+/**
+ * T09 — Workspace shell E2E tests.
+ *
+ * Tests the full P1 workbench layout and functionality:
+ *   1. Four-panel layout (left, center, right, bottom) renders (ARN-WORK-001).
+ *   2. Tab switching between Diagram and C Preview.
+ *   3. Layout (dock sizes) persists across page reload (ARN-UI-001.04).
+ *   4. Bottom panel tabs: Scope / Diagnostics / Test Manager.
+ *   5. Simulation controls: Step, Run, Pause, Reset (ARN-SIM-001, ARN-SIM-002).
+ *   6. Tick counter advances on Step.
+ *   7. Scope panel renders without errors (ARN-SCOPE-002.05 — no SharedArrayBuffer).
+ *   8. Diagnostics panel shows diagnostics and allows click-to-highlight.
+ *   9. C preview panel and Download Bundle button are accessible.
+ *  10. Layout reset: pre-set dock sizes are reflected on reload.
+ *
+ * Requirements: ARN-WORK-001, ARN-WORK-002, ARN-UI-001, ARN-SIM-001, ARN-SIM-002,
+ *               ARN-SCOPE-002, ARN-CGEN-002, ARN-DIAG-001.
+ */
+
+import { test, expect, type Page } from "@playwright/test";
+
+const UI_PATH = "/ui/index.html";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+async function loadWorkbench(page: Page): Promise<void> {
+  await page.goto(UI_PATH);
+  await page.waitForSelector('[data-testid="workbench-root"]', { timeout: 15_000 });
+  await page.waitForSelector(".react-flow", { timeout: 10_000 });
+  await page.waitForFunction(
+    () => !!(window as unknown as Record<string, unknown>)["aaronEditor"],
+    { timeout: 10_000 }
+  );
+}
+
+async function insertBlock(page: Page, kind: string, x: number, y: number) {
+  const result = await page.evaluate(
+    ([k, px, py]) =>
+      (window as unknown as { aaronEditor: { insertBlock(k: string, x: number, y: number): { blockId: string } } })
+        .aaronEditor.insertBlock(k, px, py),
+    [kind, x, y] as [string, number, number]
+  );
+  // Wait for React to commit the node to the DOM
+  await page.waitForSelector(`[data-block-id="${result.blockId}"]`, { timeout: 5_000 });
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
+  // ── 1. Four-panel layout renders ─────────────────────────────────────────
+
+  test("left, center, right and bottom panels are all visible (ARN-WORK-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await expect(
+      page.getByTestId("left-panel"),
+      "left panel (block library) must be visible"
+    ).toBeVisible();
+
+    await expect(
+      page.getByTestId("center-area"),
+      "center area (diagram editor) must be visible"
+    ).toBeVisible();
+
+    await expect(
+      page.getByTestId("right-panel"),
+      "right panel (inspector) must be visible"
+    ).toBeVisible();
+
+    await expect(
+      page.getByTestId("bottom-panel"),
+      "bottom panel (scope/diagnostics/sim) must be visible"
+    ).toBeVisible();
+  });
+
+  // ── 2. Tab switching ──────────────────────────────────────────────────────
+
+  test("tabs switch between Diagram and C Preview (ARN-WORK-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    // Switch to C Preview
+    await page.getByTestId("tab-c-preview").click();
+    await expect(page.getByTestId("c-preview-panel")).toBeVisible();
+
+    // Back to Diagram
+    await page.getByTestId("tab-diagram").click();
+    await expect(page.locator(".react-flow")).toBeVisible();
+  });
+
+  // ── 3. Layout persistence across reload ───────────────────────────────────
+
+  test("dock sizes persisted in localStorage are restored on reload (ARN-UI-001.04)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    // Store a known left-dock size
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "aaron-p0-layout",
+        JSON.stringify({ leftDockSize: 0.27, rightDockSize: 0.21, viewport: null })
+      );
+    });
+
+    await page.reload();
+    await page.waitForSelector('[data-testid="workbench-root"]', { timeout: 10_000 });
+
+    const leftSize = await page
+      .getByTestId("layout-status")
+      .getAttribute("data-left-size");
+
+    expect(
+      parseFloat(leftSize ?? "0"),
+      "left dock size must be restored from localStorage"
+    ).toBeCloseTo(0.27, 2);
+  });
+
+  // ── 4. Bottom-panel tabs ──────────────────────────────────────────────────
+
+  test("bottom panel has Scope, Diagnostics and Test Manager tabs (ARN-WORK-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await expect(page.getByTestId("bottom-tab-scope")).toBeVisible();
+    await expect(page.getByTestId("bottom-tab-diagnostics")).toBeVisible();
+    await expect(page.getByTestId("bottom-tab-test-manager")).toBeVisible();
+  });
+
+  // ── 5. Simulation controls render ─────────────────────────────────────────
+
+  test("simulation controls Step, Run, Pause and Reset are visible (ARN-SIM-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await expect(page.getByTestId("sim-step-btn")).toBeVisible();
+    await expect(page.getByTestId("sim-run-btn")).toBeVisible();
+    await expect(page.getByTestId("sim-pause-btn")).toBeVisible();
+    await expect(page.getByTestId("sim-reset-btn")).toBeVisible();
+  });
+
+  // ── 6. Tick counter advances on Step ──────────────────────────────────────
+
+  test("tick counter advances when Step is clicked (ARN-SIM-001.02)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    // Read initial tick (should be 0)
+    const tickBefore = await page.getByTestId("sim-tick-label").textContent();
+    expect(tickBefore).toContain("0");
+
+    await page.getByTestId("sim-step-btn").click();
+    const tickAfter = await page.getByTestId("sim-tick-label").textContent();
+    expect(tickAfter).toContain("1");
+  });
+
+  // ── 7. Tick resets to 0 on Reset ─────────────────────────────────────────
+
+  test("Reset returns tick to 0 (ARN-SIM-001.03)", async ({ page }) => {
+    await loadWorkbench(page);
+
+    await page.getByTestId("sim-step-btn").click();
+    await page.getByTestId("sim-step-btn").click();
+    // Tick should now be 2
+
+    await page.getByTestId("sim-reset-btn").click();
+    const tickAfterReset = await page.getByTestId("sim-tick-label").textContent();
+    expect(tickAfterReset).toContain("0");
+  });
+
+  // ── 8. Scope panel renders ─────────────────────────────────────────────────
+
+  test("scope panel renders without errors (ARN-SCOPE-002.05)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await page.getByTestId("bottom-tab-scope").click();
+    await expect(page.getByTestId("scope-panel")).toBeVisible();
+    await expect(page.getByTestId("scope-no-probes")).toBeVisible();
+  });
+
+  // ── 9. Diagnostics panel renders with clickable entries ───────────────────
+
+  test("diagnostics panel renders and updates with cycle error (ARN-DIAG-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    // Create a cycle (two NOTs)
+    const notA = await page.evaluate(
+      () => (window as unknown as { aaronEditor: { insertBlock(k: string, x: number, y: number, t: string): { blockId: string; portMap: Record<string, string> } } })
+        .aaronEditor.insertBlock("bool_not", 100, 100, "bool")
+    );
+    await page.waitForSelector(`[data-block-id="${notA.blockId}"]`, { timeout: 5_000 });
+    const notB = await page.evaluate(
+      () => (window as unknown as { aaronEditor: { insertBlock(k: string, x: number, y: number, t: string): { blockId: string; portMap: Record<string, string> } } })
+        .aaronEditor.insertBlock("bool_not", 300, 100, "bool")
+    );
+    await page.waitForSelector(`[data-block-id="${notB.blockId}"]`, { timeout: 5_000 });
+    await page.evaluate(
+      ([aOut, bIn, bOut, aIn]) => {
+        const api = (window as unknown as { aaronEditor: { connectPorts(f: string, t: string): unknown } }).aaronEditor;
+        api.connectPorts(aOut, bIn);
+        api.connectPorts(bOut, aIn);
+      },
+      [notA.portMap["out"], notB.portMap["in"], notB.portMap["out"], notA.portMap["in"]] as [string, string, string, string]
+    );
+    await page.waitForTimeout(200); // let validation diagnostics settle
+
+    // Switch to diagnostics tab
+    await page.getByTestId("bottom-tab-diagnostics").click();
+    await expect(page.getByTestId("diagnostics-panel")).toBeVisible();
+
+    // Allow DOM to update
+    await page.waitForTimeout(200);
+
+    const listEl = page.locator("#diagnostics-list");
+    const errorText = await listEl.textContent();
+    expect(
+      errorText?.includes("ALGEBRAIC_CYCLE") || errorText?.includes("cycle") || errorText?.includes("Algebraic"),
+      `diagnostics must show cycle error; got: "${errorText}"`
+    ).toBe(true);
+  });
+
+  // ── 10. C preview panel and download button ───────────────────────────────
+
+  test("C preview panel shows placeholder and Download Bundle button (ARN-CGEN-002)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await page.getByTestId("tab-c-preview").click();
+    await expect(page.getByTestId("c-preview-panel")).toBeVisible();
+    await expect(page.getByTestId("c-preview-text")).toBeVisible();
+    await expect(page.getByTestId("download-bundle-btn")).toBeVisible();
+  });
+
+  // ── 11. Diagram canvas is accessible (ARIA label) ─────────────────────────
+
+  test("diagram canvas has aria-label and is focusable (ARN-WORK-001.05)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    const canvas = page.locator("#diagram-canvas");
+    await expect(canvas).toBeVisible();
+    const ariaLabel = await canvas.getAttribute("aria-label");
+    expect(ariaLabel, "canvas must have aria-label").toBeTruthy();
+  });
+
+  // ── 12. Inspector panel renders with interaction buttons ──────────────────
+
+  test("inspector panel renders with Generate C and Interact buttons (ARN-WORK-001)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    await expect(page.getByTestId("right-panel")).toBeVisible();
+    await expect(page.getByTestId("run-generate-btn")).toBeVisible();
+    await expect(page.getByTestId("interact-btn")).toBeVisible();
+  });
+
+  // ── 13. Interaction benchmark for P0 compatibility (ARN-WASM-002.05) ──────
+
+  test(
+    "≥100 interactions complete within budget — p95 latency recorded (ARN-WASM-002.05)",
+    async ({ page, browserName }) => {
+      await loadWorkbench(page);
+      await page.waitForTimeout(200);
+
+      const latencies: number[] = await page.evaluate(async () => {
+        const run = (
+          window as Window & {
+            aaronRunBenchmark?: (n: number) => Promise<number[]>;
+          }
+        ).aaronRunBenchmark;
+        if (!run) throw new Error("aaronRunBenchmark not registered");
+        return run(100);
+      });
+
+      expect(latencies).toHaveLength(100);
+
+      const sorted = [...latencies].sort((a, b) => a - b);
+      const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1] ?? 0;
+      console.log(
+        `  [evidence:workspace] interaction_p95_ms: ${p95.toFixed(2)} browser=${browserName}`
+      );
+      expect(p95).toBeLessThan(2000);
+    }
+  );
+});

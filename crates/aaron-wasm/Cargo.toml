@@ -1,0 +1,19 @@
+[package]
+name        = "aaron-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Aaron Wasm target wrapper (T02+)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aaron-core = { path = "../aaron-core" }
+serde       = { workspace = true }
+serde_json  = { workspace = true }
+wasm-bindgen = { version = "0.2.100", optional = true }
+
+[features]
+# Enable wasm-bindgen JS/TS bindings. Activated by the web build script.
+wasm-bindgen-api = ["dep:wasm-bindgen"]

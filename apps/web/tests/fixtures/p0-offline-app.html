@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<!--
+  Aaron P0 Offline/Cache Test Application — T03 F03 artifact-cache-offline fixture.
+
+  Exercises:
+    1. cache_hit            — same Build_Fingerprint → compile_ok_cached, no recompile.
+    2. cache_miss           — different fingerprint → cache miss, fresh compile.
+    3. calibration_rerun    — same build, different run identity → no recompile needed.
+    4. corrupt_binary       — binary with wrong digest → corrupt_binary rejection.
+    5. asset_unavailable    — evicted assets → distinct asset_unavailable (not compile_failed).
+    6. status_codes_distinct— toolchain_unavailable ≠ compile_failed ≠ asset_unavailable.
+
+  Results are exposed on window.AaronOfflineResults for Playwright assertions.
+  Requirements: ARN-TOOL-001, ARN-TEST-001, ARN-TEST-001.02, ARN-TEST-001.03.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aaron P0 Offline/Cache Test</title>
+</head>
+<body>
+  <div id="status" aria-live="polite">Initialising…</div>
+  <div id="log" role="log" aria-label="Test log"></div>
+
+  <script type="module">
+    const R = {
+      // 1. cache_hit
+      cacheHit:        false,
+      cacheHitStatus:  null,
+      // 2. cache_miss
+      cacheMissCompiled: false,
+      cacheMissStatus:   null,
+      // 3. calibration_rerun (same binary, new run identity — no recompile)
+      calibrationRerunNoRecompile: false,
+      // 4. corrupt_binary
+      corruptBinaryRejected: false,
+      corruptBinaryStatus:   null,
+      // 5. asset_unavailable
+      assetUnavailableReported: false,
+      assetUnavailableStatus:   null,
+      // 6. status_codes_distinct
+      statusCodesDistinct:          false,
+      toolchainUnavailableStatus:   null,
+      compileFailedStatus:          null,
+      assetUnavailableStatusCode:   null,
+      // overall
+      allDone: false,
+      errors:  [],
+    };
+    window.AaronOfflineResults = R;
+    window.AaronOfflineDone    = false;
+
+    const logEl = document.getElementById('log');
+    const startMs = Date.now();
+    function log(msg) {
+      const el = document.createElement('div');
+      el.textContent = `[${Date.now() - startMs}ms] ${msg}`;
+      logEl.appendChild(el);
+      console.log(msg);
+    }
+    function fail(msg) { R.errors.push(msg); log(`ERROR: ${msg}`); }
+
+    const PROTO = 'aaron/1.0.0';
+
+    function waitForMessage(worker, predicate, timeoutMs = 5000) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          worker.removeEventListener('message', handler);
+          reject(new Error(`waitForMessage timeout (${timeoutMs}ms)`));
+        }, timeoutMs);
+        function handler(e) {
+          if (predicate(e.data)) {
+            clearTimeout(timer);
+            worker.removeEventListener('message', handler);
+            resolve(e.data);
+          }
+        }
+        worker.addEventListener('message', handler);
+      });
+    }
+    function waitReady(w)   { return waitForMessage(w, m => m.type === 'worker_ready'); }
+    function sendAndWait(w, msg, pred, t = 5000) {
+      const p = waitForMessage(w, pred, t);
+      w.postMessage(msg);
+      return p;
+    }
+
+    async function runAll() {
+      try {
+        await scenario1_cacheHit();
+        await scenario2_cacheMiss();
+        await scenario3_calibrationRerun();
+        await scenario4_corruptBinary();
+        await scenario5_assetUnavailable();
+        await scenario6_statusCodesDistinct();
+      } catch (err) {
+        fail(`runAll exception: ${err.message ?? err}`);
+      }
+      R.allDone = true;
+      document.getElementById('status').textContent = 'DONE';
+      window.AaronOfflineDone = true;
+      log('All offline scenarios complete.');
+    }
+
+    // ─── SHA-256 (for corrupt-binary test) ───────────────────────────────────
+    async function sha256hex(text) {
+      const data = new TextEncoder().encode(text);
+      const buf  = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(buf))
+        .map(b => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+
+    // ─── Scenario 1: cache_hit ────────────────────────────────────────────────
+    async function scenario1_cacheHit() {
+      log('--- scenario 1: cache_hit ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', simulation_mode: true }, m => m.type === 'mode_set');
+
+      const fp = 'fp-cache-hit-test-' + 'a'.repeat(46);  // 64-char fingerprint
+
+      // First compile — cache miss, should be compile_ok.
+      const r1 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-fp-first', type: 'compile',
+          project_revision: '1', build_fingerprint_hex: fp },
+        m => m.job_id === 'job-fp-first',
+      );
+      log(`first compile: status=${r1.status} cache_hit=${r1.cache_hit}`);
+      if (r1.status !== 'compile_ok') {
+        fail(`expected compile_ok on first call, got ${r1.status}`);
+        w.terminate(); return;
+      }
+
+      // Second compile with SAME fingerprint — must be a cache hit.
+      const r2 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-fp-second', type: 'compile',
+          project_revision: '2', build_fingerprint_hex: fp },
+        m => m.job_id === 'job-fp-second',
+      );
+      log(`second compile (same fp): status=${r2.status} cache_hit=${r2.cache_hit}`);
+      R.cacheHit       = r2.status === 'compile_ok_cached' && r2.cache_hit === true;
+      R.cacheHitStatus = r2.status;
+      w.terminate();
+    }
+
+    // ─── Scenario 2: cache_miss ───────────────────────────────────────────────
+    async function scenario2_cacheMiss() {
+      log('--- scenario 2: cache_miss ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', simulation_mode: true }, m => m.type === 'mode_set');
+
+      const fp1 = 'fp-miss-A-' + 'a'.repeat(54);  // fingerprint A
+      const fp2 = 'fp-miss-B-' + 'b'.repeat(54);  // fingerprint B (different target/flags)
+
+      // Compile with fp1.
+      const r1 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-miss-1', type: 'compile',
+          project_revision: '1', build_fingerprint_hex: fp1 },
+        m => m.job_id === 'job-miss-1',
+      );
+      log(`fp-A compile: status=${r1.status}`);
+
+      // Compile with fp2 — different fingerprint → cache miss → new compile.
+      const r2 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-miss-2', type: 'compile',
+          project_revision: '2', build_fingerprint_hex: fp2 },
+        m => m.job_id === 'job-miss-2',
+      );
+      log(`fp-B compile (different fp): status=${r2.status} cache_hit=${r2.cache_hit}`);
+      R.cacheMissCompiled = r2.status === 'compile_ok' && r2.cache_hit === false;
+      R.cacheMissStatus   = r2.status;
+      w.terminate();
+    }
+
+    // ─── Scenario 3: calibration_rerun (no recompile) ────────────────────────
+    // A calibration change invalidates the Run_Fingerprint but not the
+    // Build_Fingerprint, so the binary should be reused (ARN-TEST-001.04).
+    async function scenario3_calibrationRerun() {
+      log('--- scenario 3: calibration_rerun ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', simulation_mode: true }, m => m.type === 'mode_set');
+
+      const fp = 'fp-cal-rerun-' + 'c'.repeat(51);
+
+      // First compile.
+      const r1 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-cal-1', type: 'compile',
+          project_revision: '1', build_fingerprint_hex: fp },
+        m => m.job_id === 'job-cal-1',
+      );
+      const binaryDigest1 = r1.binary_digest?.hex;
+
+      // Calibration changes: Run_Fingerprint changes (different calibration_revision),
+      // but the Build_Fingerprint (source/header/compiler/flags) is unchanged.
+      // Send the same compile request again (same fp) → cache hit → same binary.
+      const r2 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-cal-2', type: 'compile',
+          project_revision: '2', build_fingerprint_hex: fp,
+          calibration_revision: '2' },   // different calibration, same build inputs
+        m => m.job_id === 'job-cal-2',
+      );
+      const binaryDigest2 = r2.binary_digest?.hex;
+
+      // The binary digest must be the same (binary was reused, not recompiled).
+      R.calibrationRerunNoRecompile = (
+        r2.status === 'compile_ok_cached' &&
+        binaryDigest1 !== undefined &&
+        binaryDigest1 === binaryDigest2
+      );
+      log(`calibration_rerun: r2.status=${r2.status} same_binary=${binaryDigest1 === binaryDigest2}`);
+      w.terminate();
+    }
+
+    // ─── Scenario 4: corrupt_binary ───────────────────────────────────────────
+    async function scenario4_corruptBinary() {
+      log('--- scenario 4: corrupt_binary ---');
+      const w = new Worker('./workers/execution-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Fabricate a fake binary and its correct digest.
+      const fakeContent   = 'fake wasm binary content for test';
+      const correctDigest = await sha256hex(fakeContent);
+      const fakeBytes     = new TextEncoder().encode(fakeContent).buffer;
+
+      // Corrupt one byte of the binary.
+      const corruptBytes = fakeBytes.slice(0);
+      new Uint8Array(corruptBytes)[0] ^= 0xFF;  // flip first byte
+
+      // Send execute with the CORRECT digest but CORRUPT binary bytes.
+      const r = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-corrupt', type: 'execute',
+          binary_bytes: corruptBytes, expected_binary_digest: correctDigest },
+        m => m.job_id === 'job-corrupt',
+      );
+      log(`corrupt_binary response: status=${r.status}`);
+      R.corruptBinaryRejected = r.status === 'corrupt_binary';
+      R.corruptBinaryStatus   = r.status;
+      w.terminate();
+    }
+
+    // ─── Scenario 5: asset_unavailable ───────────────────────────────────────
+    // Simulates assets being evicted from the offline cache.
+    async function scenario5_assetUnavailable() {
+      log('--- scenario 5: asset_unavailable ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Assets marked as unavailable (simulates offline eviction).
+      await sendAndWait(
+        w,
+        { protocol_version: PROTO, type: 'set_mode', simulation_mode: false, assets_available: false },
+        m => m.type === 'mode_set',
+      );
+
+      const r = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-offline', type: 'compile',
+          project_revision: '1', build_fingerprint_hex: 'fp-offline-' + '0'.repeat(53) },
+        m => m.job_id === 'job-offline',
+      );
+      log(`asset_unavailable response: status=${r.status}`);
+      R.assetUnavailableReported = r.status === 'asset_unavailable';
+      R.assetUnavailableStatus   = r.status;
+      w.terminate();
+    }
+
+    // ─── Scenario 6: status_codes_distinct ───────────────────────────────────
+    // Verify that toolchain_unavailable, compile_failed and asset_unavailable
+    // are distinct status codes (ARN-TOOL-001.02).
+    async function scenario6_statusCodesDistinct() {
+      log('--- scenario 6: status_codes_distinct ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // toolchain_unavailable (default mode — E1 pending)
+      const r1 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-unavail', type: 'compile',
+          project_revision: '1', build_fingerprint_hex: 'fp-unavail-' + '0'.repeat(53) },
+        m => m.job_id === 'job-unavail',
+      );
+
+      // compile_failed (simulation mode + injected error)
+      await sendAndWait(
+        w,
+        { protocol_version: PROTO, type: 'set_mode', simulation_mode: true, inject_error: true },
+        m => m.type === 'mode_set',
+      );
+      const r2 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-cfailed', type: 'compile',
+          project_revision: '2', build_fingerprint_hex: 'fp-cfail-' + '0'.repeat(55) },
+        m => m.job_id === 'job-cfailed',
+      );
+
+      // asset_unavailable (assets evicted)
+      await sendAndWait(
+        w,
+        { protocol_version: PROTO, type: 'set_mode', simulation_mode: false, inject_error: false, assets_available: false },
+        m => m.type === 'mode_set',
+      );
+      const r3 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-evicted', type: 'compile',
+          project_revision: '3', build_fingerprint_hex: 'fp-evict-' + '0'.repeat(55) },
+        m => m.job_id === 'job-evicted',
+      );
+      w.terminate();
+
+      R.toolchainUnavailableStatus  = r1.status;
+      R.compileFailedStatus         = r2.status;
+      R.assetUnavailableStatusCode  = r3.status;
+      R.statusCodesDistinct = (
+        r1.status === 'toolchain_unavailable' &&
+        r2.status === 'compile_failed'        &&
+        r3.status === 'asset_unavailable'     &&
+        r1.status !== r2.status               &&
+        r2.status !== r3.status               &&
+        r1.status !== r3.status
+      );
+      log(`status codes: ${r1.status} / ${r2.status} / ${r3.status} distinct=${R.statusCodesDistinct}`);
+    }
+
+    // ─── Safety timeout ───────────────────────────────────────────────────────
+    setTimeout(() => {
+      if (!window.AaronOfflineDone) {
+        R.errors.push('timeout: offline scenarios did not complete within 15 s');
+        document.getElementById('status').textContent = 'TIMEOUT';
+        window.AaronOfflineDone = true;
+      }
+    }, 15_000);
+
+    runAll();
+  </script>
+</body>
+</html>

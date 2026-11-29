@@ -1,0 +1,16 @@
+[package]
+name        = "aaron-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Aaron engine: schema, validation, IR, scheduling, interpretation and C generation"
+
+[dependencies]
+serde      = { workspace = true }
+serde_json = { workspace = true }
+sha2       = { workspace = true }
+hex        = { workspace = true }
+thiserror  = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

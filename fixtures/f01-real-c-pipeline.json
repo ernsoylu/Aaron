@@ -1,0 +1,217 @@
+{
+  "description": "Nested i16 subtraction graph proving a - (b - c) = 10 - (7 - 2) = 5. Verifies correct operator associativity: the wrong result 1 from (a - b) - c must be detected as a test failure.",
+  "expected_result": 5,
+  "fixture_id": "f01-real-c-pipeline",
+  "manifest": {
+    "created_at": "2026-11-29T00:00:00Z",
+    "document_revision": "1",
+    "entry_function": "model-nested-sub",
+    "project_id": "fixture-f01",
+    "schema_version": "aaron/1.0.0"
+  },
+  "model": {
+    "blocks": [
+      {
+        "id": "blk-inport-a",
+        "kind": "inport",
+        "name": "a",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": false,
+            "direction": "out",
+            "id": "port-a-out",
+            "name": "out",
+            "signal_type": "i16"
+          }
+        ]
+      },
+      {
+        "id": "blk-inport-b",
+        "kind": "inport",
+        "name": "b",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": false,
+            "direction": "out",
+            "id": "port-b-out",
+            "name": "out",
+            "signal_type": "i16"
+          }
+        ]
+      },
+      {
+        "id": "blk-inport-c",
+        "kind": "inport",
+        "name": "c",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": false,
+            "direction": "out",
+            "id": "port-c-out",
+            "name": "out",
+            "signal_type": "i16"
+          }
+        ]
+      },
+      {
+        "id": "blk-outport-result",
+        "kind": "outport",
+        "name": "result",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": true,
+            "direction": "in",
+            "id": "port-result-in",
+            "name": "in",
+            "signal_type": "i16"
+          }
+        ]
+      },
+      {
+        "id": "blk-sub-inner",
+        "kind": "subtract",
+        "name": "sub_inner",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": true,
+            "direction": "in",
+            "id": "port-sub-inner-in0",
+            "name": "minuend",
+            "signal_type": "i16"
+          },
+          {
+            "direct_feedthrough": true,
+            "direction": "in",
+            "id": "port-sub-inner-in1",
+            "name": "subtrahend",
+            "signal_type": "i16"
+          },
+          {
+            "direct_feedthrough": true,
+            "direction": "out",
+            "id": "port-sub-inner-out",
+            "name": "out",
+            "signal_type": "i16"
+          }
+        ]
+      },
+      {
+        "id": "blk-sub-outer",
+        "kind": "subtract",
+        "name": "sub_outer",
+        "parameters": {},
+        "ports": [
+          {
+            "direct_feedthrough": true,
+            "direction": "in",
+            "id": "port-sub-outer-in0",
+            "name": "minuend",
+            "signal_type": "i16"
+          },
+          {
+            "direct_feedthrough": true,
+            "direction": "in",
+            "id": "port-sub-outer-in1",
+            "name": "subtrahend",
+            "signal_type": "i16"
+          },
+          {
+            "direct_feedthrough": true,
+            "direction": "out",
+            "id": "port-sub-outer-out",
+            "name": "out",
+            "signal_type": "i16"
+          }
+        ]
+      }
+    ],
+    "connections": [
+      {
+        "from_port": "port-b-out",
+        "id": "conn-b-to-sub-inner-in0",
+        "to_port": "port-sub-inner-in0"
+      },
+      {
+        "from_port": "port-c-out",
+        "id": "conn-c-to-sub-inner-in1",
+        "to_port": "port-sub-inner-in1"
+      },
+      {
+        "from_port": "port-a-out",
+        "id": "conn-a-to-sub-outer-in0",
+        "to_port": "port-sub-outer-in0"
+      },
+      {
+        "from_port": "port-sub-inner-out",
+        "id": "conn-sub-inner-to-sub-outer-in1",
+        "to_port": "port-sub-outer-in1"
+      },
+      {
+        "from_port": "port-sub-outer-out",
+        "id": "conn-sub-outer-to-result",
+        "to_port": "port-result-in"
+      }
+    ],
+    "id": "model-nested-sub",
+    "name": "NestedSubtraction"
+  },
+  "test_vectors": [
+    {
+      "description": "Correct result: a - (b - c) = 10 - (7 - 2) = 5",
+      "expected": {
+        "port-result-in": {
+          "tick": "0",
+          "value": 5
+        }
+      },
+      "id": "tv-pass",
+      "inputs": {
+        "port-a-out": {
+          "tick": "0",
+          "value": 10
+        },
+        "port-b-out": {
+          "tick": "0",
+          "value": 7
+        },
+        "port-c-out": {
+          "tick": "0",
+          "value": 2
+        }
+      },
+      "must_pass": true
+    },
+    {
+      "description": "Wrong expectation: expected 1 (from reassociated (a - b) - c) must be reported as FAIL at tick 0",
+      "expected": {
+        "port-result-in": {
+          "tick": "0",
+          "value": 1
+        }
+      },
+      "id": "tv-wrong-expected",
+      "inputs": {
+        "port-a-out": {
+          "tick": "0",
+          "value": 10
+        },
+        "port-b-out": {
+          "tick": "0",
+          "value": 7
+        },
+        "port-c-out": {
+          "tick": "0",
+          "value": 2
+        }
+      },
+      "must_fail_at_tick": "0",
+      "must_pass": false
+    }
+  ],
+  "wrong_result_from_reassociation": 1
+}

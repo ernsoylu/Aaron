@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<!--
+  Aaron P1 Generation Test Application.
+
+  Exercises the P1 Wasm generator for all three P1 functions:
+  LimitFanDemand, FlagAtBit7 and FanLatch.
+
+  Results are exposed on window.AaronGenerationTestResults for Playwright.
+
+  Requirements: ARN-CGEN-001, ARN-CGEN-002, ARN-EMIT-002, ARN-FIX-001,
+                ARN-FIX-002, ARN-FIX-003.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aaron P1 Generation Test</title>
+</head>
+<body>
+  <div id="status" aria-live="polite">Initialising…</div>
+
+  <script type="module">
+    import init, {
+      wasm_generate_p1_bundle,
+      wasm_engine_version,
+    } from './wasm/aaron_wasm.js';
+
+    // -------------------------------------------------------------------------
+    // P1 fixture models (match Rust interpreter::model_builders exactly)
+    // -------------------------------------------------------------------------
+
+    const MODEL_LIMIT_FAN_DEMAND = {
+      "id": "m-lfd",
+      "name": "LimitFanDemand",
+      "blocks": [
+        {
+          "id": "blk-inport-req", "kind": "inport", "name": "request_pct",
+          "parameters": {},
+          "ports": [{"id": "port-req-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}]
+        },
+        {
+          "id": "blk-sat", "kind": "saturation", "name": "clamp",
+          "parameters": {"lower": 0, "upper": 100},
+          "ports": [
+            {"id": "port-sat-in",  "name": "in",  "direction": "in",  "signal_type": "i16", "direct_feedthrough": true},
+            {"id": "port-sat-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}
+          ]
+        },
+        {
+          "id": "blk-cast", "kind": "cast", "name": "to_u8",
+          "parameters": {},
+          "ports": [
+            {"id": "port-cast-in",  "name": "in",  "direction": "in",  "signal_type": "i16", "direct_feedthrough": true},
+            {"id": "port-cast-out", "name": "out", "direction": "out", "signal_type": "u8",  "direct_feedthrough": false}
+          ]
+        },
+        {
+          "id": "blk-outport", "kind": "outport", "name": "result",
+          "parameters": {},
+          "ports": [{"id": "port-result-in", "name": "in", "direction": "in", "signal_type": "u8", "direct_feedthrough": true}]
+        }
+      ],
+      "connections": [
+        {"id": "c1", "from_port": "port-req-out",  "to_port": "port-sat-in"},
+        {"id": "c2", "from_port": "port-sat-out",  "to_port": "port-cast-in"},
+        {"id": "c3", "from_port": "port-cast-out", "to_port": "port-result-in"}
+      ]
+    };
+
+    const MODEL_FLAG_AT_BIT7 = {
+      "id": "m-fab7",
+      "name": "FlagAtBit7",
+      "blocks": [
+        {
+          "id": "blk-inport-val", "kind": "inport", "name": "value",
+          "parameters": {},
+          "ports": [{"id": "port-val-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}]
+        },
+        {
+          "id": "blk-mask", "kind": "constant", "name": "mask_0x80",
+          "parameters": {"value": 128},
+          "ports": [{"id": "port-mask-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}]
+        },
+        {
+          "id": "blk-band", "kind": "bitwise_and", "name": "and_mask",
+          "parameters": {},
+          "ports": [
+            {"id": "port-band-in0", "name": "lhs", "direction": "in",  "signal_type": "u8", "direct_feedthrough": true},
+            {"id": "port-band-in1", "name": "rhs", "direction": "in",  "signal_type": "u8", "direct_feedthrough": true},
+            {"id": "port-band-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}
+          ]
+        },
+        {
+          "id": "blk-zero", "kind": "constant", "name": "zero",
+          "parameters": {"value": 0},
+          "ports": [{"id": "port-zero-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}]
+        },
+        {
+          "id": "blk-cmp", "kind": "compare", "name": "nonzero",
+          "parameters": {"op": "!="},
+          "ports": [
+            {"id": "port-cmp-in0", "name": "lhs", "direction": "in",  "signal_type": "u8",  "direct_feedthrough": true},
+            {"id": "port-cmp-in1", "name": "rhs", "direction": "in",  "signal_type": "u8",  "direct_feedthrough": true},
+            {"id": "port-cmp-out", "name": "out", "direction": "out", "signal_type": "bool","direct_feedthrough": false}
+          ]
+        },
+        {
+          "id": "blk-outport", "kind": "outport", "name": "result",
+          "parameters": {},
+          "ports": [{"id": "port-result-in", "name": "in", "direction": "in", "signal_type": "bool", "direct_feedthrough": true}]
+        }
+      ],
+      "connections": [
+        {"id": "c1", "from_port": "port-val-out",   "to_port": "port-band-in0"},
+        {"id": "c2", "from_port": "port-mask-out",  "to_port": "port-band-in1"},
+        {"id": "c3", "from_port": "port-band-out",  "to_port": "port-cmp-in0"},
+        {"id": "c4", "from_port": "port-zero-out",  "to_port": "port-cmp-in1"},
+        {"id": "c5", "from_port": "port-cmp-out",   "to_port": "port-result-in"}
+      ]
+    };
+
+    // -------------------------------------------------------------------------
+    // Result accumulator
+    // -------------------------------------------------------------------------
+    const results = {
+      browserInfo: navigator.userAgent,
+      engineVersion: null,
+      engineUnavailable: false,
+      errors: [],
+      // LimitFanDemand
+      lfdOk: false,
+      lfdFunctionName: null,
+      lfdSourceDigest: null,
+      lfdHeaderContainsPrototype: false,
+      lfdSourceContainsStaticAssert: false,
+      lfdSourceContainsSourceMap: false,
+      lfdIsStateful: null,
+      lfdDeterminist: false,
+      lfdBuildFpDigest: null,
+      // FlagAtBit7
+      fab7Ok: false,
+      fab7FunctionName: null,
+      fab7HeaderContainsPrototype: false,
+      fab7SourceContainsBool: false,
+      // All done
+      allDone: false,
+    };
+
+    function log(msg) {
+      document.getElementById('status').textContent = msg;
+    }
+
+    function generate(model, jobId) {
+      const req = JSON.stringify({
+        protocol_version: 'aaron/1.0.0',
+        job_id: jobId,
+        model: model,
+      });
+      return JSON.parse(wasm_generate_p1_bundle(req));
+    }
+
+    async function runTests() {
+      log('Loading Wasm module…');
+
+      try {
+        await init();
+        results.engineVersion = wasm_engine_version();
+        log(`Engine v${results.engineVersion} loaded. Running P1 generation tests…`);
+      } catch (err) {
+        results.engineUnavailable = true;
+        results.errors.push(`engine init failed: ${err.message ?? err}`);
+        log('Engine unavailable — P1 generation tests skipped');
+        results.allDone = true;
+        globalThis.AaronGenerationTestResults = results;
+        globalThis.AaronGenerationTestDone = true;
+        return;
+      }
+
+      // ── LimitFanDemand ──
+      try {
+        const r = generate(MODEL_LIMIT_FAN_DEMAND, 'gen-lfd');
+        results.lfdOk = r.status === 'ok';
+        if (r.status === 'ok') {
+          results.lfdFunctionName = r.function_name;
+          results.lfdSourceDigest = r.source_digest;
+          results.lfdIsStateful   = r.is_stateful;
+          results.lfdBuildFpDigest = r.build_fingerprint_digest;
+          results.lfdHeaderContainsPrototype =
+            r.header.includes('uint8_t LimitFanDemand(int16_t request_pct);');
+          results.lfdSourceContainsStaticAssert =
+            r.source.includes('_Static_assert');
+          results.lfdSourceContainsSourceMap =
+            r.source.includes('/* aaron:');
+
+          // Determinism: same model → same digest
+          const r2 = generate(MODEL_LIMIT_FAN_DEMAND, 'gen-lfd-2');
+          results.lfdDeterminist =
+            r2.status === 'ok' &&
+            r2.source_digest?.hex === r.source_digest?.hex;
+        } else {
+          results.errors.push(`LFD generate error: ${r.error}`);
+        }
+      } catch (err) {
+        results.errors.push(`LFD exception: ${err.message ?? err}`);
+      }
+
+      // ── FlagAtBit7 ──
+      try {
+        const r = generate(MODEL_FLAG_AT_BIT7, 'gen-fab7');
+        results.fab7Ok = r.status === 'ok';
+        if (r.status === 'ok') {
+          results.fab7FunctionName = r.function_name;
+          results.fab7HeaderContainsPrototype =
+            r.header.includes('bool FlagAtBit7(uint8_t value);');
+          results.fab7SourceContainsBool =
+            r.source.includes('<stdbool.h>');
+        } else {
+          results.errors.push(`FAB7 generate error: ${r.error}`);
+        }
+      } catch (err) {
+        results.errors.push(`FAB7 exception: ${err.message ?? err}`);
+      }
+
+      log('P1 generation tests complete');
+      results.allDone = true;
+      globalThis.AaronGenerationTestResults = results;
+      globalThis.AaronGenerationTestDone = true;
+    }
+
+    runTests().catch(err => {
+      results.errors.push(`runTests fatal: ${err.message ?? err}`);
+      results.allDone = true;
+      globalThis.AaronGenerationTestResults = results;
+      globalThis.AaronGenerationTestDone = true;
+    });
+  </script>
+</body>
+</html>

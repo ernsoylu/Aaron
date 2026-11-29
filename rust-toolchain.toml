@@ -1,0 +1,6 @@
+[toolchain]
+# T01 candidate pin: Rust 1.98 (stable at time of scaffold).
+# Exact wasm32-unknown-unknown compatibility verified in T02 / experiment E0.
+# Update this file with the pinned channel after E0 passes.
+channel    = "1.98"
+components = ["rustfmt", "clippy"]
