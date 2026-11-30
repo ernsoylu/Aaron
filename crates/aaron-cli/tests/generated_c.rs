@@ -131,7 +131,7 @@ fn generated_c_limit_fan_demand() {
 
     // Source must widen to int32_t, saturate-narrow to int16_t, then cast to uint8_t
     assert!(bundle.source.contains("int32_t"), "must widen to int32_t for cast");
-    assert!(bundle.source.contains("UINT8_MAX"), "must have u8 saturation");
+    assert!(bundle.source.contains("> (int32_t)255) ? (uint8_t)255"), "must have u8 saturation");
 
     eprintln!("\n╔══ T07 generated_c_limit_fan_demand ══╗");
     evidence("function_name",   &bundle.function_name);

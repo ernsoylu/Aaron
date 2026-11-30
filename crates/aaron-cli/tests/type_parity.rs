@@ -10,12 +10,14 @@
 //! Floats are compared by bit pattern; NaN only as "nan" (payloads may differ).
 //! Skips cleanly when no C compiler is on PATH.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::process::Command;
+
+use common::{c_arg, compile_and_run, find_cc, printer, render, to_json, PRELUDE};
 
 use aaron_core::calibration::CalibrationSnapshot;
-use aaron_core::codegen::ctypes::c_literal;
 use aaron_core::codegen::p1_generator::generate_p1_bundle;
 use aaron_core::interpreter::{tick_step, SimState};
 use aaron_core::ir::SignalValue;
@@ -87,18 +89,6 @@ fn switch_const_model(fname: &str, ty: ScalarType, a: &SignalValue, b: &SignalVa
     m
 }
 
-fn to_json(v: &SignalValue) -> Value {
-    match *v {
-        SignalValue::Bool(b) => json!(b),
-        SignalValue::F32(f) => json!(f as f64),
-        SignalValue::F64(f) => json!(f),
-        int => {
-            let n = int.as_i128().unwrap();
-            if n < 0 { json!(n as i64) } else { json!(n as u64) }
-        }
-    }
-}
-
 // ── Edge-case values ─────────────────────────────────────────────────────────
 
 fn edge_values(ty: ScalarType) -> Vec<SignalValue> {
@@ -134,52 +124,6 @@ fn edge_values(ty: ScalarType) -> Vec<SignalValue> {
         }
     }
 }
-
-// ── Value rendering (identical in Rust and C) ────────────────────────────────
-
-/// C expression producing exactly `v` (floats via bit patterns so NaN/inf work).
-fn c_arg(v: &SignalValue) -> String {
-    match *v {
-        SignalValue::F32(f) => format!("f32b(0x{:08x}U)", f.to_bits()),
-        SignalValue::F64(f) => format!("f64b(UINT64_C(0x{:016x}))", f.to_bits()),
-        _ => c_literal(v),
-    }
-}
-
-fn render(v: &SignalValue) -> String {
-    match *v {
-        SignalValue::Bool(b) => (b as u8).to_string(),
-        SignalValue::F32(f) if f.is_nan() => "nan".into(),
-        SignalValue::F64(f) if f.is_nan() => "nan".into(),
-        SignalValue::F32(f) => format!("{:08x}", f.to_bits()),
-        SignalValue::F64(f) => format!("{:016x}", f.to_bits()),
-        int => int.as_i128().unwrap().to_string(),
-    }
-}
-
-/// Name of the C print helper for a result of type `ty`.
-fn printer(ty: ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "pb",
-        ScalarType::F32 => "pf",
-        ScalarType::F64 => "pd",
-        t if t.int_range().unwrap().0 < 0 => "pi",
-        _ => "pu",
-    }
-}
-
-const PRELUDE: &str = r#"#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-static float f32b(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
-static double f64b(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
-static void pb(bool v) { printf("%d\n", v ? 1 : 0); }
-static void pi(long long v) { printf("%lld\n", v); }
-static void pu(unsigned long long v) { printf("%llu\n", v); }
-static void pf(float v) { uint32_t b; if (v != v) { puts("nan"); return; } memcpy(&b, &v, 4); printf("%08x\n", (unsigned)b); }
-static void pd(double v) { uint64_t b; if (v != v) { puts("nan"); return; } memcpy(&b, &v, 8); printf("%016llx\n", (unsigned long long)b); }
-"#;
 
 // ── Test plan ────────────────────────────────────────────────────────────────
 
@@ -399,10 +343,7 @@ fn tag(ty: ScalarType) -> String {
 
 #[test]
 fn every_type_and_op_matches_the_interpreter_in_c() {
-    let cc = ["cc", "gcc", "clang"].into_iter().find(|c| {
-        Command::new(c).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
-    });
-    let Some(cc) = cc else {
+    let Some(cc) = find_cc() else {
         eprintln!("SKIP — no C compiler found");
         return;
     };
@@ -467,36 +408,8 @@ fn every_type_and_op_matches_the_interpreter_in_c() {
         writeln!(main, "    run_{}();", name.trim_end_matches(".c")).unwrap();
     }
     main.push_str("    return 0;\n}\n");
-    std::fs::write(dir.path().join("main.c"), &main).unwrap();
-    let mut sources = vec![dir.path().join("main.c")];
-    for (name, text) in &plan.files {
-        std::fs::write(dir.path().join(name), text).unwrap();
-        if name.ends_with(".c") {
-            sources.push(dir.path().join(name));
-        }
-    }
-
-    let probe = dir.path().join("probe.c");
-    std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
-    let san = ["-fsanitize=undefined,float-cast-overflow", "-fno-sanitize-recover=all"];
-    let has_san = Command::new(cc).args(san).arg(&probe).arg("-o").arg(dir.path().join("probe"))
-        .output().map(|o| o.status.success()).unwrap_or(false);
-
-    let bin = dir.path().join("parity");
-    let mut cmd = Command::new(cc);
-    cmd.args(["-std=c11", "-O1", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-o"])
-        .arg(&bin)
-        .arg(format!("-I{}", dir.path().display()))
-        .args(&sources);
-    if has_san {
-        cmd.args(san);
-    }
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "parity program must compile cleanly:\n{}", String::from_utf8_lossy(&out.stderr));
-
-    let run = Command::new(&bin).output().unwrap();
-    assert!(run.status.success(), "parity program failed (UB?):\n{}", String::from_utf8_lossy(&run.stderr));
-    let got: Vec<String> = String::from_utf8_lossy(&run.stdout).lines().map(str::to_string).collect();
+    let (got, has_san) = compile_and_run(cc, dir.path(), &main, &plan.files);
+    let n_fns = plan.files.iter().filter(|(n, _)| n.ends_with(".c")).count();
     assert_eq!(got.len(), plan.expected.len(), "one output line per case");
 
     let mismatches: Vec<String> = plan.expected.iter().zip(&got)
@@ -506,7 +419,7 @@ fn every_type_and_op_matches_the_interpreter_in_c() {
     eprintln!(
         "type parity: {} cases, {} C functions, {} mismatches (sanitizers: {has_san})",
         got.len(),
-        sources.len() - 1,
+        n_fns,
         mismatches.len()
     );
     assert!(mismatches.is_empty(), "MIL/C mismatches:\n{}", mismatches.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));

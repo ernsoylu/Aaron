@@ -180,27 +180,16 @@ pub fn used_types(model: &Model) -> BTreeSet<ScalarType> {
 }
 
 /// `_Static_assert`s pinning the target assumptions the generated arithmetic
-/// relies on (ARN-EMIT-002.02).
+/// relies on (ARN-EMIT-002.02) — only those C11 does not already guarantee.
+///
+/// Exact-width `intN_t`/`uintN_t` need no checks: C11 7.20.1.1 fixes their
+/// width, range and two's-complement form (the code fails to compile if the
+/// target lacks one). What remains is byte-addressed storage and, for floats,
+/// IEEE-754 without excess precision.
 pub fn emit_static_asserts(types: &BTreeSet<ScalarType>) -> String {
     let mut s = String::new();
-    let mut assert = |cond: &str, msg: &str| {
-        s.push_str(&format!("_Static_assert({cond},\n    \"aaron: {msg}\");\n"));
-    };
-    // int16_t / uint8_t first, in their historical order and wording.
-    if types.contains(&ScalarType::I16) {
-        assert("sizeof(int16_t) == 2", "int16_t must be exactly 2 bytes on this target");
-        assert("sizeof(int32_t) == 4", "int32_t safe widened intermediate must be 4 bytes");
-        assert("INT16_MIN == -32768", "int16_t lower bound must be -32768");
-        assert("INT16_MAX == 32767", "int16_t upper bound must be 32767");
-    }
-    if types.contains(&ScalarType::U8) {
-        assert("sizeof(uint8_t) == 1", "uint8_t must be exactly 1 byte on this target");
-        assert("UINT8_MAX == 255", "uint8_t upper bound must be 255");
-    }
-    for ty in types.iter().filter(|t| t.is_int() && !matches!(t, ScalarType::I16 | ScalarType::U8)) {
-        let (n, c) = (ty.size_bytes(), ty.c_name());
-        let unit = if n == 1 { "byte" } else { "bytes" };
-        assert(&format!("sizeof({c}) == {n}"), &format!("{c} must be exactly {n} {unit} on this target"));
+    if types.iter().any(|t| t.is_int()) {
+        s.push_str("_Static_assert(CHAR_BIT == 8,\n    \"aaron: exact-width integer types must be byte-sized\");\n");
     }
     if types.iter().any(|t| t.is_float()) {
         s.push_str("#include <float.h>\n");

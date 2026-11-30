@@ -51,6 +51,11 @@ pub enum P1GeneratorError {
 
     #[error("combinational cycle detected in model graph")]
     GraphCycle,
+
+    /// The model fails `validate_model`: C is only generated for models the
+    /// reference interpreter can simulate (MIL/C parity).
+    #[error("model is not valid: {0}")]
+    InvalidModel(String),
 }
 
 // ── Generated bundle ─────────────────────────────────────────────────────────
@@ -755,8 +760,9 @@ struct FunctionProfile {
 }
 
 fn detect_profile(model: &Model) -> FunctionProfile {
-    let is_stateful = model.blocks.iter().any(crate::library::is_stateful_block);
     let has_cal = model.blocks.iter().any(|b| b.kind == BlockKind::Parameter);
+    // Calibration is passed as a `_Cal` struct, which only the struct profile has.
+    let is_stateful = has_cal || model.blocks.iter().any(crate::library::is_stateful_block);
     FunctionProfile { is_stateful, has_cal }
 }
 
@@ -781,6 +787,11 @@ fn sorted_delays(model: &Model) -> Vec<&Block> {
     let mut v: Vec<_> = model.blocks.iter().filter(|b| b.kind == BlockKind::UnitDelay).collect();
     v.sort_by_key(|b| b.id.as_str());
     v
+}
+
+/// Whether any block keeps state between ticks (UnitDelay or stateful library).
+fn has_block_state(model: &Model) -> bool {
+    model.blocks.iter().any(crate::library::is_stateful_block)
 }
 
 /// Collect Parameter blocks sorted by block ID.
@@ -923,8 +934,8 @@ fn emit_stateful_header(
 
     // State struct
     s.push_str("/*\n");
-    s.push_str(&format!(" * {fname}_State — Unit Delay state (caller-owned).\n"));
-    s.push_str(" * Initialize with FanLatch_Init before the first Step call.\n");
+    s.push_str(&format!(" * {fname}_State — block state (caller-owned).\n"));
+    s.push_str(&format!(" * Initialize with {fname}_Init before the first Step call.\n"));
     s.push_str(" */\n");
     s.push_str(&format!("typedef struct {{\n"));
     for delay_blk in &delays {
@@ -940,6 +951,9 @@ fn emit_stateful_header(
                 v.signal_type().c_name(), c_ident(&blk.name), blk.id
             ));
         }
+    }
+    if !has_block_state(model) {
+        s.push_str("    uint8_t reserved_; /* no block state; C11 forbids empty structs */\n");
     }
     s.push_str(&format!("}} {fname}_State;\n\n"));
 
@@ -1070,6 +1084,9 @@ fn emit_stateful_source(
             s.push_str(&format!("    {slot} = {}; /* aaron:{} */\n", c_literal(&v), blk.id));
         }
     }
+    if !has_block_state(model) {
+        s.push_str("    state->reserved_ = 0u;\n");
+    }
     s.push_str("}\n\n");
 
     // ── _Step ──
@@ -1096,6 +1113,10 @@ fn emit_stateful_source(
     for pb in &params {
         let op = pb.ports.iter().find(|p| p.direction == PortDirection::Out).unwrap();
         port_var.insert(op.id.clone(), format!("cal->{}", c_ident(&pb.name)));
+    }
+
+    if !has_block_state(model) {
+        s.push_str("    (void)state;\n");
     }
 
     // Phase 1: read Unit Delay state into locals
@@ -1286,6 +1307,10 @@ pub fn generate_p1_bundle(
         name: model.name.clone(),
         reason,
     })?;
+    if let Err(diags) = crate::validate::validate_model(model) {
+        let msgs: Vec<String> = diags.iter().map(|d| format!("{}: {}", d.code, d.message)).collect();
+        return Err(P1GeneratorError::InvalidModel(msgs.join("; ")));
+    }
     let model = &with_unique_c_names(model);
 
     let profile = detect_profile(model);

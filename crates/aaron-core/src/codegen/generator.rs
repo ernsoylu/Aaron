@@ -549,13 +549,10 @@ mod tests {
             bundle.source.contains("_Static_assert"),
             "source must contain _Static_assert target assumptions"
         );
+        // Exact-width sizes are guaranteed by C11 7.20.1.1; only CHAR_BIT is asserted.
         assert!(
-            bundle.source.contains("sizeof(int16_t) == 2"),
-            "source must assert int16_t size"
-        );
-        assert!(
-            bundle.source.contains("sizeof(int32_t) == 4"),
-            "source must assert int32_t size"
+            bundle.source.contains("CHAR_BIT == 8"),
+            "source must assert byte-sized exact-width integers"
         );
         // Source must widen to int32_t.
         assert!(

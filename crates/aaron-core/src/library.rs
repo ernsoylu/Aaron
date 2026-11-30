@@ -898,6 +898,12 @@ mod tests {
         assert_eq!(code(&spoofed), "E008", "Delay input must not claim direct feedthrough");
         spoofed.blocks[1].ports[0].direct_feedthrough = false;
         validate_model(&spoofed).expect("Delay with non-feedthrough input");
+        // A model the interpreter rejects (two Outports) must not yield C.
+        let mut two_out = ok.clone();
+        two_out.blocks.push(blk("y2", BlockKind::Outport, vec![inp("y2:i", "in", U8)], json!({})));
+        two_out.connections.push(conn("c4", "x:o", "y2:i"));
+        assert!(generate_p1_bundle(&two_out, "test").err().unwrap().to_string().contains("multiple Outport"));
+
         let float_only = model(blk("op", BlockKind::Rounding, vec![inp("op:i", "in", U8), out("op:o", "out", U8)], json!({})));
         assert_eq!(code(&float_only), "E008");
     }

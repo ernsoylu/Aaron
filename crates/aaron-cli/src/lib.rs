@@ -216,8 +216,9 @@ pub fn build_model_map(model: &Model) -> ModelMap {
         }
     }
 
-    let is_stateful = model.blocks.iter().any(aaron_core::library::is_stateful_block);
     let has_cal = model.blocks.iter().any(|b| b.kind == BlockKind::Parameter);
+    // Matches the generator: calibrated models use the struct (_Step) profile.
+    let is_stateful = has_cal || model.blocks.iter().any(aaron_core::library::is_stateful_block);
 
     ModelMap {
         inport_fields,
