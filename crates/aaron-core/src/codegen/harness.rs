@@ -211,11 +211,7 @@ pub fn generate_harness(fixture: &F01FixtureDocument, function_name: &str) -> St
 // ---------------------------------------------------------------------------
 
 fn c_type_name(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "bool",
-        ScalarType::I16 => "int16_t",
-        ScalarType::U8 => "uint8_t",
-    }
+    ty.c_name()
 }
 
 /// Build the `run_vector(...)` call expression for a test vector.
@@ -268,25 +264,11 @@ fn build_vector_call(
     format!("run_vector({})", all_args.join(", "))
 }
 
-/// Format a JSON value as a C literal for the given type.
+/// Format a JSON value as a C literal for the given type (invalid → zero).
 fn format_literal(value: &serde_json::Value, ty: &ScalarType) -> String {
-    match ty {
-        ScalarType::Bool => match value {
-            serde_json::Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-            serde_json::Value::Number(n) => {
-                if n.as_i64().unwrap_or(0) != 0 { "true" } else { "false" }.to_string()
-            }
-            _ => "false".to_string(),
-        },
-        ScalarType::I16 => {
-            let n = value.as_i64().unwrap_or(0);
-            format!("(int16_t){n}")
-        }
-        ScalarType::U8 => {
-            let n = value.as_u64().unwrap_or(0);
-            format!("(uint8_t){n}")
-        }
-    }
+    let v = crate::ir::SignalValue::from_json(value, ty)
+        .unwrap_or_else(|_| crate::ir::SignalValue::default_for(ty));
+    super::ctypes::c_literal(&v)
 }
 
 // ---------------------------------------------------------------------------

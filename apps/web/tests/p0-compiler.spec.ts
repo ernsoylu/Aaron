@@ -34,7 +34,7 @@ import { test, expect, type Page } from '@playwright/test';
 
 /** SHA-256 of the generated NestedSubtraction.c with engine version 0.1.0-t08. */
 const NATIVE_SOURCE_DIGEST =
-  '96c24fce048e716ef2ff1732fde1e2f71cacc8bd169e582605e74278c66abfdc';
+  'cbc51cc30330f9b86a621e18fe881cb2a2ac467af4f9cb77ab4245249d0a1475';
 /** SHA-256 of the generated NestedSubtraction.h. */
 const NATIVE_HEADER_DIGEST =
   'ae41bbac59ddd310bae93d79d871fb8061fb0e5fb72b650f4d47ace9665fb89c';

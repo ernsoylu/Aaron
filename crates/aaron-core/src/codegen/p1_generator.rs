@@ -23,6 +23,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::schema::fingerprint::{BuildFingerprint, SemanticDigest};
 use crate::schema::types::{BlockKind, Model, PortDirection, ScalarType, StableId};
+use crate::ir::SignalValue;
+use super::ctypes::{c_literal, emit_arith, emit_cast, emit_static_asserts, used_types};
 
 // ── Error type ──────────────────────────────────────────────────────────────
 
@@ -191,11 +193,7 @@ pub fn check_source_map_ids(model: &Model) -> Result<(), String> {
 
 /// C type name for a ScalarType.
 fn c_type_name(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "bool",
-        ScalarType::I16 => "int16_t",
-        ScalarType::U8 => "uint8_t",
-    }
+    ty.c_name()
 }
 
 /// SHA-256 digest of a string.
@@ -208,28 +206,27 @@ fn sha256_of(text: &str) -> SemanticDigest {
     }
 }
 
-/// Format a JSON value as a C literal for the given scalar type.
-fn format_c_literal(value: &serde_json::Value, ty: &ScalarType) -> String {
-    match ty {
-        ScalarType::Bool => match value {
-            serde_json::Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-            serde_json::Value::Number(n) => {
-                if n.as_i64().unwrap_or(0) != 0 { "true" } else { "false" }.to_string()
-            }
-            _ => "false".to_string(),
-        },
-        ScalarType::I16 => {
-            let n = value
-                .as_i64()
-                .unwrap_or(0)
-                .clamp(i16::MIN as i64, i16::MAX as i64);
-            format!("(int16_t){n}")
-        }
-        ScalarType::U8 => {
-            let n = value.as_u64().unwrap_or(0).min(u8::MAX as u64);
-            format!("(uint8_t){n}")
-        }
-    }
+/// Format a JSON parameter as a C literal of type `ty` (absent → zero/false).
+fn format_c_literal(value: &serde_json::Value, ty: &ScalarType) -> Result<String, String> {
+    let v = if value.is_null() {
+        SignalValue::default_for(ty)
+    } else {
+        SignalValue::from_json(value, ty)?
+    };
+    Ok(c_literal(&v))
+}
+
+/// `format_c_literal`, reporting a bad parameter against `block_id`.
+fn param_literal(
+    block_id: &StableId,
+    param: &str,
+    value: &serde_json::Value,
+    ty: &ScalarType,
+) -> Result<String, P1GeneratorError> {
+    format_c_literal(value, ty).map_err(|e| P1GeneratorError::UnsupportedBlock {
+        block_id: block_id.clone(),
+        kind: format!("parameter '{param}': {e}"),
+    })
 }
 
 // ── DFT-aware topological sort ───────────────────────────────────────────────
@@ -358,41 +355,6 @@ fn resolve_var(
     })
 }
 
-// ── _Static_assert emission ──────────────────────────────────────────────────
-
-fn emit_static_asserts(uses_i16: bool, uses_u8: bool) -> String {
-    let mut s = String::new();
-    if uses_i16 {
-        s.push_str(
-            "_Static_assert(sizeof(int16_t) == 2,\n    \
-             \"aaron: int16_t must be exactly 2 bytes on this target\");\n",
-        );
-        s.push_str(
-            "_Static_assert(sizeof(int32_t) == 4,\n    \
-             \"aaron: int32_t safe widened intermediate must be 4 bytes\");\n",
-        );
-        s.push_str(
-            "_Static_assert(INT16_MIN == -32768,\n    \
-             \"aaron: int16_t lower bound must be -32768\");\n",
-        );
-        s.push_str(
-            "_Static_assert(INT16_MAX == 32767,\n    \
-             \"aaron: int16_t upper bound must be 32767\");\n",
-        );
-    }
-    if uses_u8 {
-        s.push_str(
-            "_Static_assert(sizeof(uint8_t) == 1,\n    \
-             \"aaron: uint8_t must be exactly 1 byte on this target\");\n",
-        );
-        s.push_str(
-            "_Static_assert(UINT8_MAX == 255,\n    \
-             \"aaron: uint8_t upper bound must be 255\");\n",
-        );
-    }
-    s
-}
-
 // ── Single block C emission ───────────────────────────────────────────────────
 
 /// Emit C code for one block; appends to `out` and inserts new entry into `port_var`.
@@ -450,7 +412,7 @@ fn emit_one_block(
             })?;
             let ty = &out_port.signal_type;
             let val_json = block.parameters.get("value").unwrap_or(&serde_json::Value::Null);
-            let lit = format_c_literal(val_json, ty);
+            let lit = param_literal(bid, "value", val_json, ty)?;
             let cty = c_type_name(ty);
             let var_name = format!("{cname}_out");
 
@@ -472,24 +434,7 @@ fn emit_one_block(
             let lhs_var = resolve_var(&inputs[0].id, bid, "lhs", driver, port_var)?;
             let rhs_var = resolve_var(&inputs[1].id, bid, "rhs", driver, port_var)?;
 
-            let out_port = single_output(block).unwrap();
-            let ty = &out_port.signal_type;
-            let wide = match ty {
-                ScalarType::I16 => "int32_t",
-                ScalarType::U8 => "uint32_t",
-                ScalarType::Bool => "bool",
-            };
-            let narrow = c_type_name(ty);
-            let tmp = format!("{cname}_tmp");
-            let var_name = format!("{cname}_out");
-
-            out.push_str(&format!("    /* aaron:{bid} */\n"));
-            out.push_str(&format!(
-                "    {wide} {tmp} = (({wide}){lhs_var} + ({wide}){rhs_var});\n"
-            ));
-            let sat = emit_narrow_saturate(&tmp, ty);
-            out.push_str(&format!("    {narrow} {var_name} = {sat};\n"));
-            port_var.insert(out_port.id.clone(), var_name);
+            emit_arith_block(block, '+', &lhs_var, &rhs_var, port_var, out);
         }
 
         // --- Subtract ---
@@ -504,24 +449,7 @@ fn emit_one_block(
             let lhs_var = resolve_var(&inputs[0].id, bid, "minuend", driver, port_var)?;
             let rhs_var = resolve_var(&inputs[1].id, bid, "subtrahend", driver, port_var)?;
 
-            let out_port = single_output(block).unwrap();
-            let ty = &out_port.signal_type;
-            let wide = match ty {
-                ScalarType::I16 => "int32_t",
-                ScalarType::U8 => "uint32_t",
-                ScalarType::Bool => "bool",
-            };
-            let narrow = c_type_name(ty);
-            let tmp = format!("{cname}_tmp");
-            let var_name = format!("{cname}_out");
-
-            out.push_str(&format!("    /* aaron:{bid} */\n"));
-            out.push_str(&format!(
-                "    {wide} {tmp} = (({wide}){lhs_var} - ({wide}){rhs_var});\n"
-            ));
-            let sat = emit_narrow_saturate(&tmp, ty);
-            out.push_str(&format!("    {narrow} {var_name} = {sat};\n"));
-            port_var.insert(out_port.id.clone(), var_name);
+            emit_arith_block(block, '-', &lhs_var, &rhs_var, port_var, out);
         }
 
         // --- Saturation ---
@@ -547,14 +475,26 @@ fn emit_one_block(
                 .parameters
                 .get("upper")
                 .unwrap_or(&serde_json::Value::Null);
-            let lo_lit = format_c_literal(lower_json, ty);
-            let hi_lit = format_c_literal(upper_json, ty);
+            let lo_lit = param_literal(bid, "lower", lower_json, ty)?;
+            let hi_lit = param_literal(bid, "upper", upper_json, ty)?;
+            // Skip a bound equal to the type's own limit: the test is vacuous
+            // and `x < 0` on an unsigned type trips -Wtype-limits.
+            let is_type_limit = |lit: &str, pick: fn((i128, i128)) -> i128| {
+                ty.int_range().is_some_and(|r| {
+                    lit == c_literal(&SignalValue::from_i128_saturating(pick(r), *ty))
+                })
+            };
+            let mut expr = String::new();
+            if !is_type_limit(&lo_lit, |r| r.0) {
+                expr.push_str(&format!("({in_var} < {lo_lit}) ? {lo_lit} : "));
+            }
+            if !is_type_limit(&hi_lit, |r| r.1) {
+                expr.push_str(&format!("({in_var} > {hi_lit}) ? {hi_lit} : "));
+            }
+            expr.push_str(&in_var);
 
             out.push_str(&format!("    /* aaron:{bid} */\n"));
-            out.push_str(&format!(
-                "    {narrow} {var_name} = ({in_var} < {lo_lit}) ? {lo_lit} \
-                 : ({in_var} > {hi_lit}) ? {hi_lit} : {in_var};\n"
-            ));
+            out.push_str(&format!("    {narrow} {var_name} = {expr};\n"));
             port_var.insert(out_port.id.clone(), var_name);
         }
 
@@ -574,52 +514,18 @@ fn emit_one_block(
             let dst_narrow = c_type_name(dst_ty);
             let var_name = format!("{cname}_out");
 
+            let tmp = format!("{cname}_tmp");
+            let (decl, expr) = emit_cast(*src_ty, *dst_ty, &in_var, &tmp).ok_or_else(|| {
+                P1GeneratorError::UnsupportedBlock {
+                    block_id: bid.clone(),
+                    kind: format!("Cast {:?} → {:?}", src_ty, dst_ty),
+                }
+            })?;
             out.push_str(&format!("    /* aaron:{bid} */\n"));
-            match (src_ty, dst_ty) {
-                // Identity casts
-                (ScalarType::Bool, ScalarType::Bool)
-                | (ScalarType::I16, ScalarType::I16)
-                | (ScalarType::U8, ScalarType::U8) => {
-                    out.push_str(&format!(
-                        "    {dst_narrow} {var_name} = {in_var};\n"
-                    ));
-                }
-                // I16 → U8: widen to i32, saturate to [0,255], narrow
-                (ScalarType::I16, ScalarType::U8) => {
-                    let tmp = format!("{cname}_tmp");
-                    out.push_str(&format!(
-                        "    int32_t {tmp} = (int32_t)({in_var});\n"
-                    ));
-                    out.push_str(&format!(
-                        "    {dst_narrow} {var_name} = ({tmp} < (int32_t)0) ? (uint8_t)0 \
-                         : ({tmp} > (int32_t)255) ? (uint8_t)255 : (uint8_t){tmp};\n"
-                    ));
-                }
-                // U8 → I16: widening, always safe (u8 fits in i16)
-                (ScalarType::U8, ScalarType::I16) => {
-                    out.push_str(&format!(
-                        "    {dst_narrow} {var_name} = (int16_t)({in_var});\n"
-                    ));
-                }
-                // Bool casts via explicit Compare or Switch (the validator should reject
-                // implicit Bool→Integer; emit a safe fallback if reached)
-                (ScalarType::Bool, ScalarType::I16) => {
-                    out.push_str(&format!(
-                        "    {dst_narrow} {var_name} = ({in_var}) ? (int16_t)1 : (int16_t)0;\n"
-                    ));
-                }
-                (ScalarType::Bool, ScalarType::U8) => {
-                    out.push_str(&format!(
-                        "    {dst_narrow} {var_name} = ({in_var}) ? (uint8_t)1 : (uint8_t)0;\n"
-                    ));
-                }
-                _ => {
-                    return Err(P1GeneratorError::UnsupportedBlock {
-                        block_id: bid.clone(),
-                        kind: format!("Cast {:?} → {:?}", src_ty, dst_ty),
-                    });
-                }
+            if let Some(d) = decl {
+                out.push_str(&format!("    {d}\n"));
             }
+            out.push_str(&format!("    {dst_narrow} {var_name} = {expr};\n"));
             port_var.insert(out_port.id.clone(), var_name);
         }
 
@@ -703,12 +609,17 @@ fn emit_one_block(
 
         // --- Switch ---
         BlockKind::Switch => {
-            let ctrl_port = find_in_by_name(block, "control")
-                .ok_or_else(|| P1GeneratorError::UnconnectedInput { block_id: bid.clone(), port_name: "control".to_string() })?;
-            let true_port = find_in_by_name(block, "true_branch")
-                .ok_or_else(|| P1GeneratorError::UnconnectedInput { block_id: bid.clone(), port_name: "true_branch".to_string() })?;
-            let false_port = find_in_by_name(block, "false_branch")
-                .ok_or_else(|| P1GeneratorError::UnconnectedInput { block_id: bid.clone(), port_name: "false_branch".to_string() })?;
+            // By name, else by position [control, true, false] like the
+            // validator (the editor names the branches true_in/false_in).
+            let inputs = all_inputs(block);
+            let pick = |name: &str, idx: usize| {
+                find_in_by_name(block, name)
+                    .or_else(|| inputs.get(idx).copied())
+                    .ok_or_else(|| P1GeneratorError::UnconnectedInput { block_id: bid.clone(), port_name: name.to_string() })
+            };
+            let ctrl_port = pick("control", 0)?;
+            let true_port = pick("true_branch", 1)?;
+            let false_port = pick("false_branch", 2)?;
             let ctrl_var  = resolve_var(&ctrl_port.id,  bid, "control",      driver, port_var)?;
             let true_var  = resolve_var(&true_port.id,  bid, "true_branch",  driver, port_var)?;
             let false_var = resolve_var(&false_port.id, bid, "false_branch", driver, port_var)?;
@@ -736,8 +647,9 @@ fn emit_one_block(
             let out_port = single_output(block).unwrap();
             let var_name = format!("{cname}_out");
             out.push_str(&format!("    /* aaron:{bid} */\n"));
+            let t = c_type_name(&out_port.signal_type);
             out.push_str(&format!(
-                "    uint8_t {var_name} = ((uint8_t)({lhs_var}) & (uint8_t)({rhs_var}));\n"
+                "    {t} {var_name} = (({t})({lhs_var}) & ({t})({rhs_var}));\n"
             ));
             port_var.insert(out_port.id.clone(), var_name);
         }
@@ -761,37 +673,26 @@ fn emit_one_block(
     Ok(())
 }
 
-/// Emit the saturating narrow expression for a wide variable `wide_var` → `ty`.
-fn emit_narrow_saturate(wide_var: &str, ty: &ScalarType) -> String {
-    match ty {
-        ScalarType::Bool => format!("(({wide_var}) ? true : false)"),
-        ScalarType::I16 => format!(
-            "({wide_var} < (int32_t)INT16_MIN) ? INT16_MIN \
-             : ({wide_var} > (int32_t)INT16_MAX) ? INT16_MAX \
-             : (int16_t){wide_var}"
-        ),
-        ScalarType::U8 => format!(
-            "({wide_var} < (uint32_t)0U) ? (uint8_t)0 \
-             : ({wide_var} > (uint32_t)UINT8_MAX) ? (uint8_t)UINT8_MAX \
-             : (uint8_t){wide_var}"
-        ),
+/// Emit an Add/Subtract block (`op` is `+` or `-`) into `out`.
+fn emit_arith_block(
+    block: &Block,
+    op: char,
+    lhs_var: &str,
+    rhs_var: &str,
+    port_var: &mut HashMap<StableId, String>,
+    out: &mut String,
+) {
+    let cname = c_ident(&block.name);
+    let out_port = single_output(block).unwrap();
+    let ty = out_port.signal_type;
+    let var_name = format!("{cname}_out");
+    let (decl, expr) = emit_arith(ty, op, lhs_var, rhs_var, &format!("{cname}_tmp"));
+    out.push_str(&format!("    /* aaron:{bid} */\n", bid = block.id));
+    if let Some(d) = decl {
+        out.push_str(&format!("    {d}\n"));
     }
-}
-
-// ── Type usage scanner ───────────────────────────────────────────────────────
-
-fn scan_types(model: &Model) -> (bool, bool, bool) {
-    let (mut uses_i16, mut uses_u8, mut uses_bool) = (false, false, false);
-    for block in &model.blocks {
-        for port in &block.ports {
-            match port.signal_type {
-                ScalarType::I16 => uses_i16 = true,
-                ScalarType::U8 => uses_u8 = true,
-                ScalarType::Bool => uses_bool = true,
-            }
-        }
-    }
-    (uses_i16, uses_u8, uses_bool)
+    out.push_str(&format!("    {} {var_name} = {expr};\n", ty.c_name()));
+    port_var.insert(out_port.id.clone(), var_name);
 }
 
 // ── Profile detection ────────────────────────────────────────────────────────
@@ -840,7 +741,8 @@ fn sorted_params(model: &Model) -> Vec<&Block> {
 
 fn emit_pure_header(model: &Model, fname: &str, engine_version: &str) -> String {
     let guard = format!("{}_H", fname.to_uppercase());
-    let (uses_i16, uses_u8, uses_bool) = scan_types(model);
+    let types = used_types(model);
+    let uses_bool = types.contains(&ScalarType::Bool);
 
     let inports = sorted_inports(model);
     let outports = sorted_outports(model);
@@ -867,7 +769,6 @@ fn emit_pure_header(model: &Model, fname: &str, engine_version: &str) -> String 
     if uses_bool {
         s.push_str("#include <stdbool.h>\n");
     }
-    let _ = (uses_i16, uses_u8); // used via scan_types for _Static_assert in source
     s.push_str(&format!("\n/* aaron:{model_id} */\n", model_id = model.id));
     s.push_str(&format!(
         "{ret} {fname}({params});\n",
@@ -884,7 +785,8 @@ fn emit_pure_source(
     engine_version: &str,
     eval_order: &[StableId],
 ) -> Result<String, P1GeneratorError> {
-    let (uses_i16, uses_u8, uses_bool) = scan_types(model);
+    let types = used_types(model);
+    let uses_bool = types.contains(&ScalarType::Bool);
     let guard_name = format!("{fname}.h");
 
     let inports = sorted_inports(model);
@@ -928,7 +830,7 @@ fn emit_pure_source(
     s.push_str("#include <stdint.h>\n");
     if uses_bool { s.push_str("#include <stdbool.h>\n"); }
     s.push_str("#include <limits.h>\n\n");
-    s.push_str(&emit_static_asserts(uses_i16, uses_u8));
+    s.push_str(&emit_static_asserts(&types));
     s.push('\n');
 
     s.push_str(&format!(
@@ -955,7 +857,6 @@ fn emit_stateful_header(
     profile: &FunctionProfile,
 ) -> String {
     let guard = format!("{}_H", fname.to_uppercase());
-    let (uses_i16, uses_u8, uses_bool) = scan_types(model);
 
     let delays  = sorted_delays(model);
     let inports = sorted_inports(model);
@@ -966,9 +867,7 @@ fn emit_stateful_header(
     s.push_str(&format!("/* aaron_gen: {fname} — Aaron v{engine_version} */\n"));
     s.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     s.push_str("#include <stdint.h>\n");
-    if uses_bool || uses_i16 || uses_u8 {
-        s.push_str("#include <stdbool.h>\n");
-    }
+    s.push_str("#include <stdbool.h>\n");
     s.push_str(&format!("\n/* aaron:{model_id} */\n\n", model_id = model.id));
 
     // State struct
@@ -1069,7 +968,7 @@ fn emit_stateful_source(
     eval_order: &[StableId],
     profile: &FunctionProfile,
 ) -> Result<String, P1GeneratorError> {
-    let (uses_i16, uses_u8, _uses_bool) = scan_types(model);
+    let types = used_types(model);
     let guard_name = format!("{fname}.h");
 
     let delays  = sorted_delays(model);
@@ -1091,7 +990,7 @@ fn emit_stateful_source(
     s.push_str("#include <stdint.h>\n");
     s.push_str("#include <stdbool.h>\n");
     s.push_str("#include <limits.h>\n\n");
-    s.push_str(&emit_static_asserts(uses_i16, uses_u8));
+    s.push_str(&emit_static_asserts(&types));
     s.push('\n');
 
     // ── _Init ──
@@ -1100,7 +999,7 @@ fn emit_stateful_source(
         let op = delay_blk.ports.iter().find(|p| p.direction == PortDirection::Out).unwrap();
         let init_json = delay_blk.parameters.get("initial_value")
             .unwrap_or(&serde_json::Value::Null);
-        let init_lit = format_c_literal(init_json, &op.signal_type);
+        let init_lit = param_literal(&delay_blk.id, "initial_value", init_json, &op.signal_type)?;
         let field = c_ident(&delay_blk.name);
         s.push_str(&format!(
             "    state->{field} = {init_lit}; /* aaron:{bid} */\n",
@@ -1242,7 +1141,7 @@ fn emit_harness_skeleton(
             for pb in &params {
                 let op = pb.ports.iter().find(|p| p.direction == PortDirection::Out).unwrap();
                 let field = c_ident(&pb.name);
-                let zero = format_c_literal(&serde_json::Value::Number(0.into()), &op.signal_type);
+                let zero = c_literal(&SignalValue::default_for(&op.signal_type));
                 s.push_str(&format!("    cal.{field} = {zero}; /* replace with real calibration */\n"));
             }
             s.push('\n');
@@ -1253,7 +1152,7 @@ fn emit_harness_skeleton(
         for inb in &inports {
             let op = inb.ports.iter().find(|p| p.direction == PortDirection::Out).unwrap();
             let field = c_ident(&inb.name);
-            let zero = format_c_literal(&serde_json::Value::Number(0.into()), &op.signal_type);
+            let zero = c_literal(&SignalValue::default_for(&op.signal_type));
             s.push_str(&format!("    in.{field} = {zero}; /* replace with your input */\n"));
         }
         s.push('\n');

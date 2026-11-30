@@ -4,7 +4,7 @@
  * Requirements: ARN-BLOCK-001.
  */
 
-import type { BlockKind, PortDescriptor, ScalarType } from "../schema/types";
+import { SCALAR_TYPES, type BlockKind, type PortDescriptor, type ScalarType } from "../schema/types";
 
 // ---------------------------------------------------------------------------
 // Port spec type (internal)
@@ -89,8 +89,8 @@ export const BLOCK_SPECS: Record<BlockKind, BlockSpec> = {
   },
   add: {
     label: "Add",
-    description: "Integer Add (saturating, widened)",
-    typeCue: "[+, sat, i16]",
+    description: "Add (integers saturate, floats IEEE)",
+    typeCue: "[+, sat]",
     ports: [
       {
         suffix: "in0",
@@ -117,8 +117,8 @@ export const BLOCK_SPECS: Record<BlockKind, BlockSpec> = {
   },
   subtract: {
     label: "Subtract",
-    description: "Integer Subtract (saturating, widened)",
-    typeCue: "[−, sat, i16]",
+    description: "Subtract (integers saturate, floats IEEE)",
+    typeCue: "[−, sat]",
     ports: [
       {
         suffix: "in0",
@@ -327,8 +327,8 @@ export const BLOCK_SPECS: Record<BlockKind, BlockSpec> = {
   },
   bitwise_and: {
     label: "Bitwise AND",
-    description: "Bitwise AND (u8 only)",
-    typeCue: "[&, u8]",
+    description: "Bitwise AND (integer types)",
+    typeCue: "[&, int]",
     ports: [
       {
         suffix: "in0",
@@ -442,3 +442,47 @@ export const P1_PALETTE_ORDER: BlockKind[] = [
   "unit_delay",
   "probe",
 ];
+
+// ---------------------------------------------------------------------------
+// Type picker groups
+// ---------------------------------------------------------------------------
+
+/** Ports (by name) that share one user-selectable type, and the types allowed. */
+export interface TypeGroup {
+  label: string;
+  ports: string[];
+  allowed: readonly ScalarType[];
+}
+
+const NUMERIC = SCALAR_TYPES.filter((t) => t !== "bool");
+const INTEGER = NUMERIC.filter((t) => t[0] !== "f");
+
+/** Type picker groups per block kind (bool_* blocks are fixed to bool). */
+export function typeGroups(kind: BlockKind): TypeGroup[] {
+  const all = (allowed: readonly ScalarType[]): TypeGroup[] => [
+    { label: "type", ports: BLOCK_SPECS[kind].ports.map((p) => p.name), allowed },
+  ];
+  switch (kind) {
+    case "add":
+    case "subtract":
+    case "saturation":
+      return all(NUMERIC);
+    case "bitwise_and":
+      return all(INTEGER);
+    case "cast":
+      return [
+        { label: "in", ports: ["in"], allowed: NUMERIC },
+        { label: "out", ports: ["out"], allowed: NUMERIC },
+      ];
+    case "compare":
+      return [{ label: "type", ports: ["a", "b"], allowed: SCALAR_TYPES }];
+    case "switch":
+      return [{ label: "type", ports: ["true_in", "false_in", "out"], allowed: SCALAR_TYPES }];
+    case "bool_and":
+    case "bool_or":
+    case "bool_not":
+      return [];
+    default:
+      return all(SCALAR_TYPES);
+  }
+}

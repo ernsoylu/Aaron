@@ -18,24 +18,41 @@ use crate::schema::types::{ScalarType, StableId};
 // Signal value
 // ---------------------------------------------------------------------------
 
-/// A runtime-typed P1 signal value.
+/// A runtime-typed signal value, one variant per [`ScalarType`].
 ///
-/// Only Bool, I16 and U8 are allowed in P1 (design section 5).
-/// Used by both the reference interpreter and test harnesses.
-#[derive(Debug, Clone, PartialEq)]
+/// Integer arithmetic widens to `i128` and saturates at the type bounds; float
+/// arithmetic is plain IEEE-754. Every operation mirrors the C emitted by the
+/// P1 generator, so MIL and compiled-C results agree bit for bit.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SignalValue {
     Bool(bool),
-    I16(i16),
+    I8(i8),
     U8(u8),
+    I16(i16),
+    U16(u16),
+    I32(i32),
+    U32(u32),
+    I64(i64),
+    U64(u64),
+    F32(f32),
+    F64(f64),
 }
 
 impl SignalValue {
-    /// Return the P1 schema type tag.
+    /// Return the schema type tag.
     pub fn signal_type(&self) -> ScalarType {
         match self {
             SignalValue::Bool(_) => ScalarType::Bool,
-            SignalValue::I16(_) => ScalarType::I16,
+            SignalValue::I8(_) => ScalarType::I8,
             SignalValue::U8(_) => ScalarType::U8,
+            SignalValue::I16(_) => ScalarType::I16,
+            SignalValue::U16(_) => ScalarType::U16,
+            SignalValue::I32(_) => ScalarType::I32,
+            SignalValue::U32(_) => ScalarType::U32,
+            SignalValue::I64(_) => ScalarType::I64,
+            SignalValue::U64(_) => ScalarType::U64,
+            SignalValue::F32(_) => ScalarType::F32,
+            SignalValue::F64(_) => ScalarType::F64,
         }
     }
 
@@ -43,129 +60,209 @@ impl SignalValue {
     pub fn default_for(ty: &ScalarType) -> Self {
         match ty {
             ScalarType::Bool => SignalValue::Bool(false),
-            ScalarType::I16 => SignalValue::I16(0),
-            ScalarType::U8 => SignalValue::U8(0),
+            ScalarType::F32 => SignalValue::F32(0.0),
+            ScalarType::F64 => SignalValue::F64(0.0),
+            int => SignalValue::from_i128_saturating(0, *int),
+        }
+    }
+
+    /// Integer payload widened to `i128`; `None` for bool and floats.
+    pub fn as_i128(&self) -> Option<i128> {
+        Some(match *self {
+            SignalValue::I8(v) => v as i128,
+            SignalValue::U8(v) => v as i128,
+            SignalValue::I16(v) => v as i128,
+            SignalValue::U16(v) => v as i128,
+            SignalValue::I32(v) => v as i128,
+            SignalValue::U32(v) => v as i128,
+            SignalValue::I64(v) => v as i128,
+            SignalValue::U64(v) => v as i128,
+            SignalValue::Bool(_) | SignalValue::F32(_) | SignalValue::F64(_) => return None,
+        })
+    }
+
+    /// Numeric payload as `f64` (bool → 0/1). Exact except for 64-bit
+    /// integers beyond ±2^53, which round to nearest.
+    pub fn as_f64(&self) -> f64 {
+        match *self {
+            SignalValue::Bool(b) => b as u8 as f64,
+            SignalValue::F32(v) => v as f64,
+            SignalValue::F64(v) => v,
+            int => int.as_i128().unwrap() as f64,
+        }
+    }
+
+    /// Integer value of type `ty`, clamped to its range.
+    ///
+    /// Panics if `ty` is not an integer type.
+    pub fn from_i128_saturating(v: i128, ty: ScalarType) -> Self {
+        let (lo, hi) = ty.int_range().unwrap_or_else(|| panic!("{ty:?} is not an integer type"));
+        let v = v.clamp(lo, hi);
+        match ty {
+            ScalarType::I8 => SignalValue::I8(v as i8),
+            ScalarType::U8 => SignalValue::U8(v as u8),
+            ScalarType::I16 => SignalValue::I16(v as i16),
+            ScalarType::U16 => SignalValue::U16(v as u16),
+            ScalarType::I32 => SignalValue::I32(v as i32),
+            ScalarType::U32 => SignalValue::U32(v as u32),
+            ScalarType::I64 => SignalValue::I64(v as i64),
+            ScalarType::U64 => SignalValue::U64(v as u64),
+            ScalarType::Bool | ScalarType::F32 | ScalarType::F64 => unreachable!(),
+        }
+    }
+
+    /// Parse a JSON parameter or stimulus value as type `ty`.
+    ///
+    /// Integers must be whole numbers within the type's range; floats must be
+    /// finite (JSON cannot express NaN/inf) and, for `f32`, within its range.
+    pub fn from_json(json: &serde_json::Value, ty: &ScalarType) -> Result<Self, String> {
+        use serde_json::Value;
+        let t = *ty;
+        match json {
+            Value::Bool(b) if t == ScalarType::Bool => Ok(SignalValue::Bool(*b)),
+            Value::Number(n) if t.is_float() => {
+                let v = n.as_f64().ok_or_else(|| format!("expected a number, got {n}"))?;
+                if t == ScalarType::F64 {
+                    Ok(SignalValue::F64(v))
+                } else if v.abs() > f32::MAX as f64 {
+                    Err(format!("value {v} out of float range"))
+                } else {
+                    Ok(SignalValue::F32(v as f32))
+                }
+            }
+            Value::Number(n) if t.is_int() => {
+                let v = match (n.as_i64(), n.as_u64()) {
+                    (Some(i), _) => i as i128,
+                    (None, Some(u)) => u as i128,
+                    (None, None) => return Err(format!("expected an integer, got {n}")),
+                };
+                let (lo, hi) = t.int_range().unwrap();
+                if v < lo || v > hi {
+                    return Err(format!("value {v} out of {} range [{lo}, {hi}]", t.c_name()));
+                }
+                Ok(SignalValue::from_i128_saturating(v, t))
+            }
+            _ => Err(format!("type mismatch: cannot parse {json} as {}", t.c_name())),
         }
     }
 
     /// Return the Boolean interpretation (non-zero → true).
     pub fn as_bool(&self) -> bool {
-        match self {
-            SignalValue::Bool(b) => *b,
-            SignalValue::I16(v) => *v != 0,
-            SignalValue::U8(v) => *v != 0,
+        match *self {
+            SignalValue::Bool(b) => b,
+            SignalValue::F32(v) => v != 0.0,
+            SignalValue::F64(v) => v != 0.0,
+            int => int.as_i128() != Some(0),
         }
     }
 
-    /// Cast to I16 with saturation; widening when source is U8.
-    pub fn as_i16_saturate(&self) -> i16 {
-        match self {
-            SignalValue::I16(v) => *v,
-            SignalValue::U8(v) => *v as i16,         // u8 always fits
-            SignalValue::Bool(_) => panic!("Bool cannot be saturate-cast to i16 (use Compare)"),
-        }
-    }
-
-    /// Cast to U8 with saturation; narrowing when source is I16.
-    pub fn as_u8_saturate(&self) -> u8 {
-        match self {
-            SignalValue::U8(v) => *v,
-            SignalValue::I16(v) => {
-                let vv = *v;
-                if vv < 0 { 0 } else if vv > 255 { 255 } else { vv as u8 }
-            }
-            SignalValue::Bool(_) => panic!("Bool cannot be saturate-cast to u8 (use Compare)"),
-        }
-    }
-
-    /// Saturating addition in the common P1 integer types.
+    /// Ordering of two values of the same type (`None` if either is NaN).
     ///
-    /// Both operands must carry the same type; widening happens internally.
+    /// Panics on a type mismatch (the validator rejects mixed-type wiring).
+    pub fn partial_cmp_same(&self, other: &SignalValue) -> Option<std::cmp::Ordering> {
+        assert_eq!(
+            self.signal_type(),
+            other.signal_type(),
+            "compare: type mismatch (should be caught by validator)"
+        );
+        match (*self, *other) {
+            (SignalValue::Bool(a), SignalValue::Bool(b)) => Some(a.cmp(&b)),
+            (SignalValue::F32(a), SignalValue::F32(b)) => a.partial_cmp(&b),
+            (SignalValue::F64(a), SignalValue::F64(b)) => a.partial_cmp(&b),
+            (a, b) => Some(a.as_i128().unwrap().cmp(&b.as_i128().unwrap())),
+        }
+    }
+
+    fn arith(
+        lhs: &SignalValue,
+        rhs: &SignalValue,
+        what: &str,
+        int_op: fn(i128, i128) -> i128,
+        f32_op: fn(f32, f32) -> f32,
+        f64_op: fn(f64, f64) -> f64,
+    ) -> SignalValue {
+        let ty = lhs.signal_type();
+        assert!(
+            ty == rhs.signal_type() && ty != ScalarType::Bool,
+            "{what}: incompatible or Bool types"
+        );
+        match (*lhs, *rhs) {
+            (SignalValue::F32(a), SignalValue::F32(b)) => SignalValue::F32(f32_op(a, b)),
+            (SignalValue::F64(a), SignalValue::F64(b)) => SignalValue::F64(f64_op(a, b)),
+            // i128 holds any sum/difference of two 64-bit operands exactly.
+            (a, b) => SignalValue::from_i128_saturating(
+                int_op(a.as_i128().unwrap(), b.as_i128().unwrap()),
+                ty,
+            ),
+        }
+    }
+
+    /// Addition: saturating for integers, IEEE-754 for floats.
     pub fn add_saturate(lhs: &SignalValue, rhs: &SignalValue) -> SignalValue {
-        match (lhs, rhs) {
-            (SignalValue::I16(a), SignalValue::I16(b)) => {
-                // Widen to i32, add, saturate-narrow to i16.
-                let w = (*a as i32) + (*b as i32);
-                let clamped = if w < i16::MIN as i32 { i16::MIN }
-                              else if w > i16::MAX as i32 { i16::MAX }
-                              else { w as i16 };
-                SignalValue::I16(clamped)
-            }
-            (SignalValue::U8(a), SignalValue::U8(b)) => {
-                // Widen to u32, add, saturate-narrow to u8.
-                let w = (*a as u32) + (*b as u32);
-                let clamped = if w > u8::MAX as u32 { u8::MAX } else { w as u8 };
-                SignalValue::U8(clamped)
-            }
-            _ => panic!("add_saturate: incompatible or Bool types"),
-        }
+        Self::arith(lhs, rhs, "add_saturate", |a, b| a + b, |a, b| a + b, |a, b| a + b)
     }
 
-    /// Saturating subtraction in the common P1 integer types.
+    /// Subtraction: saturating for integers, IEEE-754 for floats.
     pub fn sub_saturate(lhs: &SignalValue, rhs: &SignalValue) -> SignalValue {
-        match (lhs, rhs) {
-            (SignalValue::I16(a), SignalValue::I16(b)) => {
-                let w = (*a as i32) - (*b as i32);
-                let clamped = if w < i16::MIN as i32 { i16::MIN }
-                              else if w > i16::MAX as i32 { i16::MAX }
-                              else { w as i16 };
-                SignalValue::I16(clamped)
-            }
-            (SignalValue::U8(a), SignalValue::U8(b)) => {
-                // Widen to signed i32 to allow negative intermediate, then clamp to [0, 255].
-                let w = (*a as i32) - (*b as i32);
-                let clamped = if w < 0 { 0u8 } else { w as u8 };
-                SignalValue::U8(clamped)
-            }
-            _ => panic!("sub_saturate: incompatible or Bool types"),
-        }
+        Self::arith(lhs, rhs, "sub_saturate", |a, b| a - b, |a, b| a - b, |a, b| a - b)
     }
 
-    /// Cast with saturation to the given target type.
+    /// Cast to `target`.
     ///
-    /// Bool → integer casts are forbidden (use Compare or Switch).
+    /// - integer → integer: saturate to the target range;
+    /// - float → integer: truncate toward zero, saturate, NaN → 0;
+    /// - integer/float → float: round to nearest.
+    ///
+    /// Bool ↔ numeric casts are forbidden (use Compare or Switch).
     pub fn cast_to(&self, target: &ScalarType) -> SignalValue {
-        match (self, target) {
-            (SignalValue::Bool(b), ScalarType::Bool) => SignalValue::Bool(*b),
-            (SignalValue::I16(v), ScalarType::I16) => SignalValue::I16(*v),
-            (SignalValue::U8(v), ScalarType::U8) => SignalValue::U8(*v),
-            (SignalValue::I16(v), ScalarType::U8) => {
-                let vv = *v;
-                if vv < 0 { SignalValue::U8(0) } else if vv > 255 { SignalValue::U8(255) } else { SignalValue::U8(vv as u8) }
+        let t = *target;
+        match (*self, t) {
+            (SignalValue::Bool(b), ScalarType::Bool) => SignalValue::Bool(b),
+            (SignalValue::Bool(_), _) | (_, ScalarType::Bool) => panic!(
+                "unsupported cast (should be caught by validator): {self:?} → {t:?}"
+            ),
+            (SignalValue::F32(v), ScalarType::F32) => SignalValue::F32(v),
+            (SignalValue::F32(v), ScalarType::F64) => SignalValue::F64(v as f64),
+            (SignalValue::F64(v), ScalarType::F32) => SignalValue::F32(v as f32),
+            (SignalValue::F64(v), ScalarType::F64) => SignalValue::F64(v),
+            (src, ScalarType::F32) => SignalValue::F32(src.as_i128().unwrap() as f32),
+            (src, ScalarType::F64) => SignalValue::F64(src.as_i128().unwrap() as f64),
+            (src, int) => {
+                // `as i128` truncates toward zero, saturates and maps NaN to 0.
+                let wide = match src {
+                    SignalValue::F32(v) => (v as f64) as i128,
+                    SignalValue::F64(v) => v as i128,
+                    _ => src.as_i128().unwrap(),
+                };
+                SignalValue::from_i128_saturating(wide, int)
             }
-            (SignalValue::U8(v), ScalarType::I16) => SignalValue::I16(*v as i16), // widening
-            _ => panic!("unsupported cast (should be caught by validator): {:?} → {:?}", self, target),
         }
     }
 
-    /// Clamp to [lower, upper] inclusive.
+    /// Clamp to [lower, upper] inclusive, exactly like the generated C
+    /// `(v < lo) ? lo : (v > hi) ? hi : v` (a NaN input passes through).
     ///
     /// All three values must carry the same type.
     pub fn saturate(input: &SignalValue, lower: &SignalValue, upper: &SignalValue) -> SignalValue {
-        match (input, lower, upper) {
-            (SignalValue::I16(v), SignalValue::I16(lo), SignalValue::I16(hi)) => {
-                SignalValue::I16((*v).max(*lo).min(*hi))
-            }
-            (SignalValue::U8(v), SignalValue::U8(lo), SignalValue::U8(hi)) => {
-                SignalValue::U8((*v).max(*lo).min(*hi))
-            }
-            (SignalValue::Bool(v), SignalValue::Bool(lo), SignalValue::Bool(hi)) => {
-                // Bool saturation: false <= true; clamp as 0/1.
-                let iv   = *v as u8;
-                let ilo  = *lo as u8;
-                let ihi  = *hi as u8;
-                SignalValue::Bool(iv.max(ilo).min(ihi) != 0)
-            }
-            _ => panic!("saturate: type mismatch (should be caught by validator)"),
+        use std::cmp::Ordering::Less;
+        if input.partial_cmp_same(lower) == Some(Less) {
+            *lower
+        } else if upper.partial_cmp_same(input) == Some(Less) {
+            *upper
+        } else {
+            *input
         }
     }
 
-    /// Bitwise AND for U8 operands.
-    pub fn bitwise_and_u8(lhs: &SignalValue, rhs: &SignalValue) -> SignalValue {
-        match (lhs, rhs) {
-            (SignalValue::U8(a), SignalValue::U8(b)) => SignalValue::U8(*a & *b),
-            _ => panic!("bitwise_and_u8: non-u8 operands"),
-        }
+    /// Bitwise AND of two values of the same integer type.
+    pub fn bitwise_and(lhs: &SignalValue, rhs: &SignalValue) -> SignalValue {
+        let ty = lhs.signal_type();
+        assert!(
+            ty == rhs.signal_type() && ty.is_int(),
+            "bitwise_and: operands must share an integer type"
+        );
+        // Two's-complement AND of sign-extended values stays within the type.
+        SignalValue::from_i128_saturating(lhs.as_i128().unwrap() & rhs.as_i128().unwrap(), ty)
     }
 }
 
@@ -173,8 +270,9 @@ impl std::fmt::Display for SignalValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SignalValue::Bool(b) => write!(f, "{b}"),
-            SignalValue::I16(v) => write!(f, "{v}"),
-            SignalValue::U8(v) => write!(f, "{v}"),
+            SignalValue::F32(v) => write!(f, "{v}"),
+            SignalValue::F64(v) => write!(f, "{v}"),
+            int => write!(f, "{}", int.as_i128().unwrap()),
         }
     }
 }
@@ -198,24 +296,14 @@ pub enum CompareOp {
 }
 
 impl CompareOp {
+    /// Same result as the C operator, including NaN (only `!=` is true).
     pub fn apply(&self, lhs: &SignalValue, rhs: &SignalValue) -> bool {
-        match (lhs, rhs) {
-            (SignalValue::I16(a), SignalValue::I16(b)) => match self {
-                CompareOp::GreaterEq => a >= b,
-                CompareOp::LessEq    => a <= b,
-                CompareOp::NotEq     => a != b,
-            },
-            (SignalValue::U8(a), SignalValue::U8(b)) => match self {
-                CompareOp::GreaterEq => a >= b,
-                CompareOp::LessEq    => a <= b,
-                CompareOp::NotEq     => a != b,
-            },
-            (SignalValue::Bool(a), SignalValue::Bool(b)) => match self {
-                CompareOp::GreaterEq => (*a as u8) >= (*b as u8),
-                CompareOp::LessEq    => (*a as u8) <= (*b as u8),
-                CompareOp::NotEq     => a != b,
-            },
-            _ => panic!("compare: type mismatch (should be caught by validator)"),
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let ord = lhs.partial_cmp_same(rhs);
+        match self {
+            CompareOp::GreaterEq => matches!(ord, Some(Greater | Equal)),
+            CompareOp::LessEq => matches!(ord, Some(Less | Equal)),
+            CompareOp::NotEq => ord != Some(Equal),
         }
     }
 
@@ -274,7 +362,7 @@ pub enum IrNodeKind {
         true_branch: StableId,
         false_branch: StableId,
     },
-    /// Bitwise AND (U8 only).
+    /// Bitwise AND (integer types).
     BitwiseAnd { lhs: StableId, rhs: StableId },
     /// Unit Delay: output = previous tick's saved state.
     ///
@@ -457,11 +545,11 @@ mod tests {
         // 0xFF & 0x80 = 0x80
         let a = SignalValue::U8(0xFF);
         let b = SignalValue::U8(0x80);
-        assert_eq!(SignalValue::bitwise_and_u8(&a, &b), SignalValue::U8(0x80));
+        assert_eq!(SignalValue::bitwise_and(&a, &b), SignalValue::U8(0x80));
 
         // 0x7F & 0x80 = 0x00
         let c = SignalValue::U8(0x7F);
-        assert_eq!(SignalValue::bitwise_and_u8(&c, &b), SignalValue::U8(0x00));
+        assert_eq!(SignalValue::bitwise_and(&c, &b), SignalValue::U8(0x00));
     }
 
     #[test]

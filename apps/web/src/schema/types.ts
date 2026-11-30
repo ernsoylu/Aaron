@@ -31,8 +31,13 @@ export type TickCount = string;
 // Scalar types (P1)
 // ---------------------------------------------------------------------------
 
-/** P1 scalar signal and parameter types. Maps to Rust `ScalarType`. */
-export type ScalarType = "bool" | "i16" | "u8";
+/** Every scalar signal/parameter type, in Rust `ScalarType` declaration order. */
+export const SCALAR_TYPES = [
+  "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+] as const;
+
+/** Scalar signal and parameter types. Maps to Rust `ScalarType`. */
+export type ScalarType = (typeof SCALAR_TYPES)[number];
 
 // ---------------------------------------------------------------------------
 // Port descriptor

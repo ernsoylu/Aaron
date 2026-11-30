@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::ir::{CompareOp, IrGraph, IrNode, IrNodeKind, SignalValue};
 use crate::schema::types::{
-    Block, BlockKind, Model, PortDirection, ScalarType, StableId,
+    Block, BlockKind, Model, PortDescriptor, PortDirection, ScalarType, StableId,
 };
 
 // ---------------------------------------------------------------------------
@@ -83,29 +83,7 @@ impl Diagnostic {
 // ---------------------------------------------------------------------------
 
 fn parse_signal_value(json: &serde_json::Value, ty: &ScalarType) -> Result<SignalValue, String> {
-    match (json, ty) {
-        (serde_json::Value::Bool(b), ScalarType::Bool) => Ok(SignalValue::Bool(*b)),
-        (serde_json::Value::Number(n), ScalarType::I16) => {
-            let v = n
-                .as_i64()
-                .ok_or_else(|| format!("expected integer, got {n}"))?;
-            if v < i16::MIN as i64 || v > i16::MAX as i64 {
-                return Err(format!("value {v} out of i16 range [{}, {}]", i16::MIN, i16::MAX));
-            }
-            Ok(SignalValue::I16(v as i16))
-        }
-        (serde_json::Value::Number(n), ScalarType::U8) => {
-            // Accept non-negative integers up to 255.
-            let v = n
-                .as_u64()
-                .ok_or_else(|| format!("expected non-negative integer, got {n}"))?;
-            if v > u8::MAX as u64 {
-                return Err(format!("value {v} out of u8 range [0, 255]"));
-            }
-            Ok(SignalValue::U8(v as u8))
-        }
-        _ => Err(format!("type mismatch: cannot parse {json} as {ty:?}")),
-    }
+    SignalValue::from_json(json, ty)
 }
 
 fn compare_op_from_json(params: &serde_json::Value) -> Result<CompareOp, String> {
@@ -440,6 +418,40 @@ fn build_ir_node_kind(
         driver.get(in_port_id).map(|&p| p.clone())
     };
 
+    // Polymorphic blocks: their typed ports must agree, or the interpreter
+    // and generator would operate on mixed types.
+    let same_type_ports: Vec<&PortDescriptor> = match block.kind {
+        BlockKind::Add
+        | BlockKind::Subtract
+        | BlockKind::Saturation
+        | BlockKind::BitwiseAnd
+        | BlockKind::UnitDelay
+        | BlockKind::Probe => block.ports.iter().collect(),
+        BlockKind::Compare => input_ports.clone(),
+        BlockKind::Switch => input_ports.iter().skip(1).copied().chain(output_port).collect(),
+        _ => Vec::new(),
+    };
+    if let Some(first) = same_type_ports.first() {
+        if let Some(bad) = same_type_ports.iter().find(|p| p.signal_type != first.signal_type) {
+            diags.push(
+                Diagnostic::error(
+                    "E008",
+                    format!(
+                        "{:?} block ports must share one type: '{}' is {} but '{}' is {}",
+                        block.kind,
+                        first.name,
+                        first.signal_type.c_name(),
+                        bad.name,
+                        bad.signal_type.c_name()
+                    ),
+                )
+                .with_block(&block.id)
+                .with_port(&bad.id),
+            );
+            return Err(diags);
+        }
+    }
+
     match &block.kind {
         BlockKind::Inport => {
             // Outport id is the inport's own output port.
@@ -598,12 +610,10 @@ fn build_ir_node_kind(
                 }
             };
             // Validate lower <= upper.
-            let bounds_ok = match (&lower, &upper) {
-                (SignalValue::I16(lo), SignalValue::I16(hi)) => lo <= hi,
-                (SignalValue::U8(lo), SignalValue::U8(hi)) => lo <= hi,
-                (SignalValue::Bool(lo), SignalValue::Bool(hi)) => (*lo as u8) <= (*hi as u8),
-                _ => false,
-            };
+            let bounds_ok = matches!(
+                lower.partial_cmp_same(&upper),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            );
             if !bounds_ok {
                 diags.push(
                     Diagnostic::error(
@@ -838,9 +848,9 @@ fn build_ir_node_kind(
                 );
                 return Err(diags);
             }
-            if out.signal_type != ScalarType::U8 {
+            if !out.signal_type.is_int() {
                 diags.push(
-                    Diagnostic::error("E008", "BitwiseAnd ports must be U8")
+                    Diagnostic::error("E008", "BitwiseAnd ports must be an integer type")
                         .with_block(&block.id),
                 );
                 return Err(diags);

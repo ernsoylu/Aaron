@@ -247,6 +247,123 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     await expect(page.getByTestId("download-bundle-btn")).toBeVisible();
   });
 
+  test("Generate C produces source for Inport+Inport → Add → Outport (ARN-CGEN-002)", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+
+    const ok = await page.evaluate(() => {
+      type Ins = { portMap: Record<string, string> };
+      const ed = (window as unknown as {
+        aaronEditor: {
+          insertBlock(k: string, x: number, y: number): Ins;
+          connectPorts(f: string, t: string): { success: boolean };
+        };
+      }).aaronEditor;
+      const a = ed.insertBlock("inport", 50, 50);
+      const b = ed.insertBlock("inport", 50, 200);
+      const add = ed.insertBlock("add", 300, 120);
+      const out = ed.insertBlock("outport", 550, 120);
+      const [ia, ib] = Object.keys(add.portMap).filter((k) => k !== "out");
+      return [
+        ed.connectPorts(a.portMap["out"], add.portMap[ia]),
+        ed.connectPorts(b.portMap["out"], add.portMap[ib]),
+        ed.connectPorts(add.portMap["out"], out.portMap["in"]),
+      ].every((r) => r.success);
+    });
+    expect(ok, "diagram wiring must succeed").toBe(true);
+
+    await page.getByTestId("run-generate-btn").click();
+    await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");
+
+    await page.getByTestId("open-c-preview-btn").click();
+    const preview = page.getByTestId("c-preview-text");
+    await expect(preview).toContainText("MyFunction(");
+    await expect(page.getByTestId("download-bundle-btn")).toBeEnabled();
+  });
+
+  test("Delete key removes the clicked block and its connections; undo restores", async ({
+    page,
+  }) => {
+    await loadWorkbench(page);
+    const id = await page.evaluate(() => {
+      type Ins = { blockId: string; portMap: Record<string, string> };
+      const ed = (window as unknown as {
+        aaronEditor: {
+          insertBlock(k: string, x: number, y: number): Ins;
+          connectPorts(f: string, t: string): { success: boolean };
+        };
+      }).aaronEditor;
+      const inp = ed.insertBlock("inport", 50, 50);
+      const cast = ed.insertBlock("cast", 300, 50);
+      ed.connectPorts(inp.portMap["out"], cast.portMap["in"]);
+      return cast.blockId;
+    });
+    type State = { blocks: { id: string }[]; connections: unknown[] };
+    const state = () =>
+      page.evaluate(
+        () =>
+          (window as unknown as { aaronEditor: { getDiagramState(): State } }).aaronEditor
+            .getDiagramState()
+      );
+    const before = await state();
+
+    await page.getByTestId(`block-name-${id}`).click();
+    await page.keyboard.press("Delete");
+    await expect.poll(async () => (await state()).blocks.some((b) => b.id === id)).toBe(false);
+    const after = await state();
+    expect(after.blocks.length).toBe(before.blocks.length - 1);
+    expect(after.connections.length).toBe(before.connections.length - 1);
+
+    await page.keyboard.press("Control+z");
+    await expect.poll(async () => (await state()).blocks.some((b) => b.id === id)).toBe(true);
+  });
+
+  test("type picker retypes a block and Generate C emits uint16_t", async ({ page }) => {
+    await loadWorkbench(page);
+
+    const ids = await page.evaluate(() => {
+      type Ins = { blockId: string; portMap: Record<string, string> };
+      const ed = (window as unknown as {
+        aaronEditor: {
+          insertBlock(k: string, x: number, y: number): Ins;
+          connectPorts(f: string, t: string): { success: boolean };
+          setBlockType(id: string, g: number, t: string): boolean;
+        };
+      }).aaronEditor;
+      const a = ed.insertBlock("inport", 50, 50);
+      const b = ed.insertBlock("inport", 50, 200);
+      const add = ed.insertBlock("add", 300, 120);
+      const out = ed.insertBlock("outport", 550, 120);
+      for (const blk of [a, b, out]) ed.setBlockType(blk.blockId, 0, "u16");
+      const [ia, ib] = Object.keys(add.portMap).filter((k) => k !== "out");
+      // Add is still i16: connections must be refused until it is retyped.
+      const refused = !ed.connectPorts(a.portMap["out"], add.portMap[ia]).success;
+      return { refused, add, a, b, out, ia, ib };
+    });
+    expect(ids.refused, "u16 → i16 connection must be refused").toBe(true);
+
+    // Retype Add through the on-node picker (real UI path).
+    await page.getByTestId(`block-type-select-${ids.add.blockId}-type`).selectOption("u16");
+
+    const ok = await page.evaluate((x) => {
+      const ed = (window as unknown as {
+        aaronEditor: { connectPorts(f: string, t: string): { success: boolean } };
+      }).aaronEditor;
+      return [
+        ed.connectPorts(x.a.portMap["out"], x.add.portMap[x.ia]),
+        ed.connectPorts(x.b.portMap["out"], x.add.portMap[x.ib]),
+        ed.connectPorts(x.add.portMap["out"], x.out.portMap["in"]),
+      ].every((r) => r.success);
+    }, ids);
+    expect(ok, "u16 wiring must succeed").toBe(true);
+
+    await page.getByTestId("run-generate-btn").click();
+    await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");
+    await page.getByTestId("open-c-preview-btn").click();
+    await expect(page.getByTestId("c-preview-text")).toContainText("uint16_t MyFunction(");
+  });
+
   // ── 11. Diagram canvas is accessible (ARIA label) ─────────────────────────
 
   test("diagram canvas has aria-label and is focusable (ARN-WORK-001.05)", async ({

@@ -10,10 +10,15 @@
  * - Non-colour type cue text rendered via data-testid=block-type-cue-*.
  */
 
-import React from "react";
+import React, { createContext, useContext } from "react";
 import { Handle, Position, type NodeProps } from "reactflow";
-import type { Block } from "../schema/types";
-import { BLOCK_SPECS } from "./blockDefs";
+import type { Block, ScalarType } from "../schema/types";
+import { BLOCK_SPECS, typeGroups } from "./blockDefs";
+
+/** Set the type of a block's type group (see `typeGroups`). Provided by the editor. */
+export const SetBlockTypeContext = createContext<
+  (blockId: string, group: number, type: ScalarType) => void
+>(() => {});
 
 // ---------------------------------------------------------------------------
 // Data type for custom node data payload
@@ -31,8 +36,16 @@ export interface BlockNodeData {
 
 const SIGNAL_COLOR: Record<string, string> = {
   bool: "#74c0fc", // blue-3
+  i8: "#c0eb75", // lime-3
   i16: "#a9e34b", // lime-4
+  i32: "#82c91e", // lime-6
+  i64: "#5c940d", // lime-9
   u8: "#ffa94d", // orange-4
+  u16: "#ff922b", // orange-5
+  u32: "#f76707", // orange-7
+  u64: "#d9480f", // orange-9
+  f32: "#da77f2", // grape-4
+  f64: "#ae3ec9", // grape-7
 };
 
 function signalColor(type: string): string {
@@ -49,6 +62,8 @@ export function BlockNode({
 }: NodeProps<BlockNodeData>): React.ReactElement {
   const { block, highlighted, hasError } = data;
   const spec = BLOCK_SPECS[block.kind];
+  const setBlockType = useContext(SetBlockTypeContext);
+  const groups = typeGroups(block.kind);
 
   const inputPorts = block.ports.filter((p) => p.direction === "in");
   const outputPorts = block.ports.filter((p) => p.direction === "out");
@@ -137,6 +152,28 @@ export function BlockNode({
         >
           {spec.typeCue}
         </div>
+        {groups.map((g, gi) => {
+          const current = block.ports.find((p) => p.name === g.ports[0])?.signal_type;
+          return (
+            <label key={g.label} style={{ display: "block", fontSize: 9, marginTop: 2 }}>
+              {groups.length > 1 ? `${g.label} ` : ""}
+              <select
+                className="nodrag"
+                value={current}
+                onChange={(e) => setBlockType(block.id, gi, e.target.value as ScalarType)}
+                data-testid={`block-type-select-${block.id}-${g.label}`}
+                aria-label={`${block.name} ${g.label} type`}
+                style={{ fontSize: 9 }}
+              >
+                {g.allowed.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
       </div>
 
       {/* Output handles — right side */}

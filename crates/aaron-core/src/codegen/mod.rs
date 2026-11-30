@@ -17,6 +17,7 @@
 //! - Annotates every emitted statement with `/* aaron:<block_id> */` source-map
 //!   comments.
 
+pub mod ctypes;
 pub mod generator;
 pub mod harness;
 pub mod p1_generator;

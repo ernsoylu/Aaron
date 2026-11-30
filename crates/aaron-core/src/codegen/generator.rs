@@ -64,59 +64,7 @@ use super::p1_generator::{c_ident, check_source_map_ids, validate_c_symbol, with
 
 /// Convert a ScalarType to its C type name string.
 fn c_type_name(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "bool",
-        ScalarType::I16 => "int16_t",
-        ScalarType::U8 => "uint8_t",
-    }
-}
-
-/// Return the widened C type for safe intermediate arithmetic.
-fn c_wide_type(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "bool",
-        ScalarType::I16 => "int32_t",
-        ScalarType::U8 => "uint32_t",
-    }
-}
-
-/// Return the MIN constant name for a scalar type.
-fn c_type_min(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "false",
-        ScalarType::I16 => "INT16_MIN",
-        ScalarType::U8 => "0",
-    }
-}
-
-/// Return the MAX constant name for a scalar type.
-fn c_type_max(ty: &ScalarType) -> &'static str {
-    match ty {
-        ScalarType::Bool => "true",
-        ScalarType::I16 => "INT16_MAX",
-        ScalarType::U8 => "UINT8_MAX",
-    }
-}
-
-/// Emit a saturating narrow from a wide temporary to the target narrow type.
-///
-/// Pattern for i16:
-/// ```c
-/// (tmp < (int32_t)INT16_MIN) ? INT16_MIN : (tmp > (int32_t)INT16_MAX) ? INT16_MAX : (int16_t)tmp
-/// ```
-fn emit_saturate_narrow(wide_var: &str, narrow_ty: &ScalarType) -> String {
-    match narrow_ty {
-        ScalarType::Bool => format!("(({wide_var}) ? true : false)"),
-        ScalarType::I16 | ScalarType::U8 => {
-            let narrow = c_type_name(narrow_ty);
-            let wide = c_wide_type(narrow_ty);
-            let min = c_type_min(narrow_ty);
-            let max = c_type_max(narrow_ty);
-            format!(
-                "({wide_var} < ({wide}){min}) ? {min} : ({wide_var} > ({wide}){max}) ? {max} : ({narrow}){wide_var}"
-            )
-        }
-    }
+    ty.c_name()
 }
 
 // ---------------------------------------------------------------------------
@@ -336,21 +284,8 @@ fn emit_source(
     // `resolve_input_var` instead.
 
     // Determine which types are used (for includes and _Static_assert).
-    let uses_i16 = model
-        .blocks
-        .iter()
-        .flat_map(|b| b.ports.iter())
-        .any(|p| p.signal_type == ScalarType::I16);
-    let uses_u8 = model
-        .blocks
-        .iter()
-        .flat_map(|b| b.ports.iter())
-        .any(|p| p.signal_type == ScalarType::U8);
-    let uses_bool = model
-        .blocks
-        .iter()
-        .flat_map(|b| b.ports.iter())
-        .any(|p| p.signal_type == ScalarType::Bool);
+    let types = super::ctypes::used_types(model);
+    let uses_bool = types.contains(&ScalarType::Bool);
 
     let header_name = format!("{fname}.h");
 
@@ -374,34 +309,7 @@ fn emit_source(
     s.push('\n');
 
     // _Static_assert target assumptions (ARN-EMIT-002.02, design section 5).
-    if uses_i16 {
-        s.push_str(
-            "_Static_assert(sizeof(int16_t) == 2,\n    \
-             \"aaron: int16_t must be exactly 2 bytes on this target\");\n",
-        );
-        s.push_str(
-            "_Static_assert(sizeof(int32_t) == 4,\n    \
-             \"aaron: int32_t must be exactly 4 bytes on this target (safe widened intermediate)\");\n",
-        );
-        s.push_str(
-            "_Static_assert(INT16_MIN == -32768,\n    \
-             \"aaron: int16_t lower bound must be -32768\");\n",
-        );
-        s.push_str(
-            "_Static_assert(INT16_MAX == 32767,\n    \
-             \"aaron: int16_t upper bound must be 32767\");\n",
-        );
-    }
-    if uses_u8 {
-        s.push_str(
-            "_Static_assert(sizeof(uint8_t) == 1,\n    \
-             \"aaron: uint8_t must be exactly 1 byte on this target\");\n",
-        );
-        s.push_str(
-            "_Static_assert(UINT8_MAX == 255,\n    \
-             \"aaron: uint8_t upper bound must be 255\");\n",
-        );
-    }
+    s.push_str(&super::ctypes::emit_static_asserts(&types));
     s.push('\n');
 
     // Function definition.
@@ -471,25 +379,24 @@ fn emit_source(
                     &port_var,
                     &port_name_map,
                 )?;
-                let out_ty = &out_port.signal_type;
-                let wide_ty = c_wide_type(out_ty);
-                let narrow_ty = c_type_name(out_ty);
-                let op = if block.kind == BlockKind::Subtract { "-" } else { "+" };
+                let out_ty = out_port.signal_type;
+                let op = if block.kind == BlockKind::Subtract { '-' } else { '+' };
 
                 let cname = c_ident(&block.name);
                 let tmp_var = format!("{cname}_tmp");
                 let out_var = format!("{cname}_out");
 
                 s.push_str(&format!("    /* aaron:{bid} */\n", bid = block.id));
-                // Widen both operands then compute (ARN-EMIT-002.03).
-                // Explicit parentheses preserve grouping (ARN-EMIT-002).
+                // Widen (or overflow-guard) then saturate to the declared
+                // output type (ARN-EMIT-002.03). Explicit parentheses
+                // preserve grouping (ARN-EMIT-002).
+                let (decl, expr) = super::ctypes::emit_arith(out_ty, op, &lhs, &rhs, &tmp_var);
+                if let Some(d) = decl {
+                    s.push_str(&format!("    {d}\n"));
+                }
                 s.push_str(&format!(
-                    "    {wide_ty} {tmp_var} = (({wide_ty}){lhs} {op} ({wide_ty}){rhs});\n"
-                ));
-                // Saturate-narrow to declared output type.
-                let sat = emit_saturate_narrow(&tmp_var, out_ty);
-                s.push_str(&format!(
-                    "    {narrow_ty} {out_var} = {sat};\n"
+                    "    {narrow_ty} {out_var} = {expr};\n",
+                    narrow_ty = out_ty.c_name()
                 ));
 
                 port_var.insert(out_port.id.clone(), out_var);

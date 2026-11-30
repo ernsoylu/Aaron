@@ -27,24 +27,14 @@ pub const SCOPE_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
 // ---------------------------------------------------------------------------
 
 /// The native kind of a scope signal (drives encoding and size calculation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignalKind {
-    /// Boolean, encoded as canonical bytes 0 or 1 (not raw Rust bool repr).
-    Bool,
-    /// Signed 16-bit integer.
-    I16,
-    /// Unsigned 8-bit integer.
-    U8,
-}
+///
+/// Bool is encoded as canonical bytes 0 or 1 (not raw Rust bool repr).
+pub type SignalKind = crate::schema::types::ScalarType;
 
 impl SignalKind {
     /// Return the wire bytes per sample: `sizeof(u64 tick) + sizeof(value)`.
     pub fn bytes_per_sample(self) -> usize {
-        match self {
-            SignalKind::Bool => 8 + 1, // 9 bytes
-            SignalKind::I16  => 8 + 2, // 10 bytes
-            SignalKind::U8   => 8 + 1, // 9 bytes
-        }
+        8 + self.size_bytes()
     }
 
     /// Maximum number of samples per 64 KiB chunk.
@@ -54,11 +44,7 @@ impl SignalKind {
 
     /// Derive `SignalKind` from a sample value.
     pub fn from_signal_value(v: &SignalValue) -> Self {
-        match v {
-            SignalValue::Bool(_) => SignalKind::Bool,
-            SignalValue::I16(_)  => SignalKind::I16,
-            SignalValue::U8(_)   => SignalKind::U8,
-        }
+        v.signal_type()
     }
 }
 

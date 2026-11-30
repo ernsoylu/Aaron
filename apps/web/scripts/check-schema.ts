@@ -18,6 +18,7 @@ import type {
   SignalSample,
   TestVector,
 } from "../src/schema/types";
+import { SCALAR_TYPES } from "../src/schema/types";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -63,11 +64,9 @@ function checkPortDescriptor(port: unknown, context: string): void {
     `${context}: direction must be 'in' or 'out', got ${JSON.stringify(p["direction"])}`
   );
   check(
-    p["signal_type"] === "bool" ||
-      p["signal_type"] === "i16" ||
-      p["signal_type"] === "u8",
+    (SCALAR_TYPES as readonly unknown[]).includes(p["signal_type"]),
     `${context}: signal_type is valid`,
-    `${context}: signal_type must be 'bool'|'i16'|'u8', got ${JSON.stringify(p["signal_type"])}`
+    `${context}: signal_type must be one of ${SCALAR_TYPES.join("|")}, got ${JSON.stringify(p["signal_type"])}`
   );
   check(
     typeof p["direct_feedthrough"] === "boolean",

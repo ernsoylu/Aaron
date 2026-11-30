@@ -219,8 +219,8 @@ export interface CachedResult {
 // Scope chunk transport (ARN-SCOPE-002)
 // ---------------------------------------------------------------------------
 
-/** The native kind of a scope signal. */
-export type SignalKind = "bool" | "i16" | "u8";
+/** The native kind of a scope signal (same set as the scalar types). */
+export type SignalKind = ScalarType;
 
 /**
  * Maximum scope chunk size in bytes (64 KiB).

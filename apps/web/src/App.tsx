@@ -43,6 +43,8 @@ import ReactFlow, {
   useNodesState,
   useEdgesState,
   addEdge,
+  applyNodeChanges,
+  applyEdgeChanges,
   type Viewport,
   type Node,
   type Edge,
@@ -64,8 +66,36 @@ import {
 } from "@mantine/core";
 import { useViewportSize } from "@mantine/hooks";
 
-import { nodeTypes, type BlockNodeData } from "./editor/BlockNode";
-import { BLOCK_SPECS, P1_PALETTE_ORDER, getPortsForBlock } from "./editor/blockDefs";
+import {
+  KIND_INFO,
+  addFile,
+  addNewFile,
+  cleanName,
+  exportFiles,
+  importFiles,
+  kindOfPath,
+  newProject,
+  parseModelFile,
+  removeFile,
+  setCompiler,
+  updateFile,
+  type ModelFile,
+  type Project,
+  type ProjectFileKind,
+} from "./project/project";
+import {
+  CompilerOptionsForm,
+  FileTextEditor,
+  NameModal,
+  ProjectExplorer,
+  ProjectMenus,
+  type NamePrompt,
+} from "./project/ProjectUI";
+import * as store from "./project/store";
+import { unzip, zip } from "./project/zip";
+
+import { nodeTypes, SetBlockTypeContext, type BlockNodeData } from "./editor/BlockNode";
+import { BLOCK_SPECS, P1_PALETTE_ORDER, getPortsForBlock, typeGroups } from "./editor/blockDefs";
 import {
   validateConnection,
   validateDiagram,
@@ -129,22 +159,53 @@ function portNameFromId(fullPortId: string): string {
 
 // ─── Edge / connection conversion ────────────────────────────────────────────
 
+/** Real port IDs of an edge (kept in `data`; editor-made ports use blockId:portName). */
+interface EdgePorts {
+  from_port?: string;
+  to_port?: string;
+}
+
 function edgesToConnections(edges: Edge[]): PortConnection[] {
-  return edges.map((e) => ({
-    id: e.id,
-    from_port: portId(e.source, e.sourceHandle ?? "out"),
-    to_port: portId(e.target, e.targetHandle ?? "in"),
-  }));
+  return edges.map((e) => {
+    const d = (e.data ?? {}) as EdgePorts;
+    return {
+      id: e.id,
+      from_port: d.from_port ?? portId(e.source, e.sourceHandle ?? "out"),
+      to_port: d.to_port ?? portId(e.target, e.targetHandle ?? "in"),
+    };
+  });
 }
 
 function nodesToBlocks(nodes: Node<BlockNodeData>[]): Block[] {
   return nodes.map((n) => n.data.block);
 }
 
-// ─── Initial diagram ─────────────────────────────────────────────────────────
+// ─── Model file ↔ ReactFlow ─────────────────────────────────────────────────
 
-const INIT_NODES: Node<BlockNodeData>[] = [];
-const INIT_EDGES: Edge[] = [];
+/** Nodes/edges for a model file, plus the highest numeric ID suffix in use. */
+function modelToFlow(mf: ModelFile | null): { nodes: Node<BlockNodeData>[]; edges: Edge[]; maxId: number } {
+  if (!mf) return { nodes: [], edges: [], maxId: 1000 };
+  const owner = new Map<string, { blockId: string; name: string }>();
+  for (const b of mf.model.blocks) for (const p of b.ports) owner.set(p.id, { blockId: b.id, name: p.name });
+  const nodes: Node<BlockNodeData>[] = mf.model.blocks.map((b, i) => ({
+    id: b.id,
+    type: "blockNode",
+    position: mf.layout[b.id] ?? { x: 80 + (i % 4) * 240, y: 60 + Math.floor(i / 4) * 200 },
+    data: { block: b },
+    selected: false,
+  }));
+  // ponytail: connections to unknown ports are dropped (the validator rejects them anyway)
+  const edges: Edge[] = mf.model.connections.flatMap((c) => {
+    const f = owner.get(c.from_port);
+    const t = owner.get(c.to_port);
+    return f && t
+      ? [{ id: c.id, source: f.blockId, sourceHandle: f.name, target: t.blockId, targetHandle: t.name, data: { from_port: c.from_port, to_port: c.to_port } }]
+      : [];
+  });
+  const suffix = (id: string) => Number(/-(\d+)$/.exec(id)?.[1] ?? 0);
+  const maxId = Math.max(1000, ...nodes.map((n) => suffix(n.id)), ...edges.map((e) => suffix(e.id)));
+  return { nodes, edges, maxId };
+}
 
 // ─── Simulation state ────────────────────────────────────────────────────────
 
@@ -243,6 +304,228 @@ export function AaronWorkbench(): ReactElement {
   const [interactCount, setInteractCount] = useState(0);
   const handleInteract = useCallback(() => setInteractCount((c) => c + 1), []);
 
+  // ── Project ───────────────────────────────────────────────────────────────
+  const diagramRef = useRef<DiagramHandle | null>(null);
+  const [project, setProject] = useState<Project>(() => newProject("Untitled"));
+  const projectRef = useRef(project);
+  const [activePath, setActivePath] = useState<string | null>(project.proj.compiler.entry_model);
+  const [projectStatus, setProjectStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [namePrompt, setNamePrompt] = useState<NamePrompt | null>(null);
+  // Bumped when a project is (re)loaded so the diagram editor remounts.
+  const [loadGen, setLoadGen] = useState(0);
+
+  const refreshRecent = useCallback(() => {
+    store.listProjects().then(setRecent, () => {});
+  }, []);
+
+  /** Make `p` the open project (optionally opening `active`) and persist it. */
+  const commit = useCallback((p: Project, active?: string | null) => {
+    projectRef.current = p;
+    setProject(p);
+    if (active !== undefined) setActivePath(active);
+    store.saveProject(p).then(refreshRecent, (e) =>
+      setProjectStatus({ ok: false, text: `Save to browser storage failed: ${e}` })
+    );
+  }, [refreshRecent]);
+
+  /** The open project with the diagram editor's current content written back. */
+  const flushed = useCallback((): Project => {
+    const p = projectRef.current;
+    const d = diagramRef.current;
+    if (!d || p.contents[d.path] === undefined) return p;
+    const snap = d.snapshot();
+    const prev = parseModelFile(p.contents[d.path]);
+    const text = JSON.stringify(
+      { model: { ...prev.model, blocks: snap.blocks, connections: snap.connections }, layout: snap.layout },
+      null,
+      2
+    ) + "\n";
+    return text === p.contents[d.path] ? p : updateFile(p, d.path, text);
+  }, []);
+
+  // Autosave the diagram 300 ms after the last edit.
+  const saveTimer = useRef<number | undefined>(undefined);
+  const handleDiagramChange = useCallback(() => {
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      const p = flushed();
+      if (p !== projectRef.current) commit(p);
+    }, 300);
+  }, [flushed, commit]);
+
+  /** Switch to another project (saving the current one first). */
+  const loadProjectIntoWorkbench = useCallback(async (p: Project, text: string, saveCurrent = true) => {
+    window.clearTimeout(saveTimer.current);
+    const cur = flushed();
+    if (saveCurrent && cur.proj.name !== p.proj.name) await store.saveProject(cur);
+    diagramRef.current = null;
+    commit(p, p.proj.compiler.entry_model ?? p.proj.files[0]?.path ?? null);
+    setLoadGen((g) => g + 1);
+    setGenerated(null);
+    setProjectStatus({ ok: true, text });
+  }, [flushed, commit]);
+
+  // Reopen the last project on start.
+  useEffect(() => {
+    const last = store.lastProjectName();
+    refreshRecent();
+    if (!last) return;
+    store.loadProject(last).then(
+      (p) => { if (p) void loadProjectIntoWorkbench(p, `Reopened ${p.proj.name}`, false); },
+      () => {}
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openFile = useCallback((path: string) => {
+    commit(flushed(), path);
+  }, [flushed, commit]);
+
+  const handleNewProject = useCallback(() => {
+    setNamePrompt({
+      title: "New project",
+      initial: "",
+      submit: async (name) => {
+        try {
+          const p = newProject(name);
+          if ((await store.listProjects()).includes(p.proj.name))
+            return `A project named ${p.proj.name} is already stored; open it from the File menu`;
+          await loadProjectIntoWorkbench(p, `Created ${p.proj.name}.proj`);
+          return null;
+        } catch (e) {
+          return (e as Error).message;
+        }
+      },
+    });
+  }, [loadProjectIntoWorkbench]);
+
+  const handleOpen = useCallback(async (list: FileList) => {
+    try {
+      const picked = Array.from(list);
+      let files: Record<string, string>;
+      const first = picked.length === 1 ? new Uint8Array(await picked[0].slice(0, 4).arrayBuffer()) : null;
+      if (first && first[0] === 0x50 && first[1] === 0x4b && first[2] === 0x03 && first[3] === 0x04) {
+        files = await unzip(await picked[0].arrayBuffer()); // a .zip (detected by signature)
+      } else {
+        files = {};
+        for (const f of picked) {
+          const path = f.webkitRelativePath || f.name;
+          if (path.toLowerCase().endsWith(".proj") || kindOfPath(path)) files[path] = await f.text();
+        }
+      }
+      let p = importFiles(files);
+      const stored = await store.listProjects();
+      if (stored.includes(p.proj.name) &&
+          !window.confirm(`A project named ${p.proj.name} is already stored in this browser. Replace it?\n(Cancel opens it under a new name.)`)) {
+        let n = 2;
+        while (stored.includes(`${p.proj.name}_${n}`)) n++;
+        p = { ...p, proj: { ...p.proj, name: `${p.proj.name}_${n}` } };
+      }
+      await loadProjectIntoWorkbench(p, `Opened ${p.proj.name}.proj (${p.proj.files.length} files)`);
+    } catch (e) {
+      setProjectStatus({ ok: false, text: `Open failed: ${(e as Error).message}` });
+    }
+  }, [loadProjectIntoWorkbench]);
+
+  const handleOpenRecent = useCallback(async (name: string) => {
+    try {
+      const p = await store.loadProject(name);
+      if (!p) throw new Error(`${name} is not stored`);
+      await loadProjectIntoWorkbench(p, `Opened ${name}.proj`);
+    } catch (e) {
+      setProjectStatus({ ok: false, text: `Open failed: ${(e as Error).message}` });
+    }
+  }, [loadProjectIntoWorkbench]);
+
+  const handleSave = useCallback(() => {
+    commit(flushed());
+    setProjectStatus({ ok: true, text: `Saved ${projectRef.current.proj.name}.proj` });
+  }, [flushed, commit]);
+
+  const handleExport = useCallback(() => {
+    const p = flushed();
+    const files = Object.fromEntries(
+      Object.entries(exportFiles(p)).map(([path, text]) => [`${p.proj.name}/${path}`, text])
+    );
+    downloadBlob(`${p.proj.name}.zip`, zip(files));
+  }, [flushed]);
+
+  const handleNewFile = useCallback((kind: ProjectFileKind) => {
+    setNamePrompt({
+      title: `New ${KIND_INFO[kind].noun}`,
+      initial: "",
+      submit: async (name) => {
+        try {
+          const { project: p, path } = addNewFile(flushed(), kind, name);
+          commit(p, path);
+          return null;
+        } catch (e) {
+          return (e as Error).message;
+        }
+      },
+    });
+  }, [flushed, commit]);
+
+  const handleAddExisting = useCallback(async (list: FileList) => {
+    let p = flushed();
+    const errors: string[] = [];
+    let last: string | null = null;
+    for (const f of Array.from(list)) {
+      const kind = kindOfPath(f.name);
+      if (!kind) { errors.push(`${f.name}: unsupported file type`); continue; }
+      const path = `${KIND_INFO[kind].dir}/${cleanName(f.name.slice(0, -KIND_INFO[kind].ext.length))}${KIND_INFO[kind].ext}`;
+      try {
+        p = addFile(p, path, await f.text());
+        last = path;
+      } catch (e) {
+        errors.push((e as Error).message);
+      }
+    }
+    commit(p, last ?? undefined);
+    setProjectStatus(errors.length ? { ok: false, text: errors.join("; ") } : { ok: true, text: `Added ${list.length} file(s)` });
+  }, [flushed, commit]);
+
+  const handleRemoveFile = useCallback((path: string) => {
+    if (!window.confirm(`Remove ${path} from the project? Its content is deleted.`)) return;
+    const p = removeFile(flushed(), path);
+    commit(p, activePath === path ? p.proj.compiler.entry_model : undefined);
+  }, [flushed, commit, activePath]);
+
+  // ── C generation ──────────────────────────────────────────────────────────
+  const [generated, setGenerated] = useState<GenerateResult | null>(null);
+  const handleGenerate = useCallback(async () => {
+    handleInteract(); // keeps the P0 interaction counter meaningful
+    const p = flushed();
+    if (p !== projectRef.current) commit(p);
+    const { entry_model, function_name } = p.proj.compiler;
+    if (!entry_model || p.contents[entry_model] === undefined) {
+      setGenerated({ ok: false, error: "No entry model set in Compiler Options" });
+      return;
+    }
+    const { model } = parseModelFile(p.contents[entry_model]);
+    setGenerated(await generateC(function_name.trim(), { blocks: model.blocks, connections: model.connections }));
+  }, [handleInteract, flushed, commit]);
+  const handleDownload = useCallback(() => {
+    handleInteract();
+    if (!generated?.ok) return;
+    downloadText(`${generated.functionName}.h`, generated.header);
+    downloadText(`${generated.functionName}.c`, generated.source);
+  }, [handleInteract, generated]);
+  const showCPreview = useCallback(() => setActiveTab("c-preview"), []);
+  const rightPanel = (
+    <RightPanelContent
+      interactCount={interactCount}
+      onInteract={handleInteract}
+      onGenerate={handleGenerate}
+      onShowPreview={showCPreview}
+      compiler={<CompilerOptionsForm project={project} onChange={(patch) => commit(setCompiler(flushed(), patch))} />}
+      generated={generated}
+    />
+  );
+
+  const activeKind = activePath ? kindOfPath(activePath) : null;
+
   // ── Layout panels visibility in compact mode ──────────────────────────────
   const showLeft = !isCompact || compactPanel === "left";
   const showCenter = !isCompact || compactPanel === "center";
@@ -273,6 +556,41 @@ export function AaronWorkbench(): ReactElement {
       data-testid="workbench-root"
       aria-label="Aaron workbench"
     >
+      {/* ── Menu bar + block library ribbon ─────────────────────────── */}
+      <div
+        style={{ position: "absolute", top: 0, left: 0, right: 0, height: TOP_BAR_HEIGHT, background: "#f1f3f5", borderBottom: "1px solid #dee2e6", display: "flex", flexDirection: "column" }}
+        data-testid="top-bar"
+      >
+        <Group gap="xs" px={6} style={{ height: 30 }} wrap="nowrap">
+          <ProjectMenus
+            project={project}
+            recent={recent}
+            onNewProject={handleNewProject}
+            onOpen={(f) => void handleOpen(f)}
+            onSave={handleSave}
+            onExport={handleExport}
+            onOpenRecent={(n) => void handleOpenRecent(n)}
+            onNewFile={handleNewFile}
+            onAddExisting={(f) => void handleAddExisting(f)}
+          />
+          <Text size="xs" c="dimmed" data-testid="topbar-project">
+            {project.proj.name}.proj{activePath ? ` — ${activePath}` : ""}
+          </Text>
+        </Group>
+        <Ribbon
+          paletteSearch={paletteSearch}
+          setPaletteSearch={setPaletteSearch}
+          setPaletteFocusIdx={setPaletteFocusIdx}
+          filteredPalette={filteredPalette}
+          paletteFocusIdx={paletteFocusIdx}
+          enabled={activePath !== null && kindOfPath(activePath) === "model"}
+        />
+      </div>
+      <NameModal prompt={namePrompt} onClose={() => setNamePrompt(null)} />
+      <div
+        style={{ position: "absolute", top: TOP_BAR_HEIGHT, left: 0, right: 0, bottom: 0, transform: "translateZ(0)" }}
+        data-testid="workbench-body"
+      >
       {/* ── Compact panel switcher (< 900 px) ─────────────────────────── */}
       {isCompact && (
         <div
@@ -315,14 +633,14 @@ export function AaronWorkbench(): ReactElement {
         </div>
       )}
 
-      {/* ── Left dock — Block Library ───────────────────────────────── */}
+      {/* ── Left dock — Project Explorer ────────────────────────────── */}
       {showLeft && (
         isCompact ? (
           <div
             style={{ position: "absolute", inset: 0, bottom: 40, background: "#f8f9fa", overflowY: "auto", zIndex: 10 }}
             data-testid="left-panel-compact"
           >
-            <LeftPanelContent paletteSearch={paletteSearch} setPaletteSearch={setPaletteSearch} setPaletteFocusIdx={setPaletteFocusIdx} filteredPalette={filteredPalette} paletteFocusIdx={paletteFocusIdx} interactCount={interactCount} />
+            <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
           </div>
         ) : (
         <Dock
@@ -338,7 +656,7 @@ export function AaronWorkbench(): ReactElement {
             overflowY: "auto",
           }}
         >
-          <LeftPanelContent paletteSearch={paletteSearch} setPaletteSearch={setPaletteSearch} setPaletteFocusIdx={setPaletteFocusIdx} filteredPalette={filteredPalette} paletteFocusIdx={paletteFocusIdx} interactCount={interactCount} />
+          <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
         </Dock>
         )
       )}
@@ -368,7 +686,7 @@ export function AaronWorkbench(): ReactElement {
                 data-testid="tab-diagram"
                 aria-label="Diagram tab"
               >
-                Diagram
+                {activeKind === "model" || !activePath ? "Diagram" : activePath.split("/").pop()}
               </Tabs.Tab>
               <Tabs.Tab
                 value="c-preview"
@@ -380,12 +698,30 @@ export function AaronWorkbench(): ReactElement {
             </Tabs.List>
 
             <Tabs.Panel value="diagram" style={{ flex: 1, minHeight: 0 }}>
-              <ReactFlowProvider>
-                <FlowEditor
-                  onInteract={handleInteract}
-                  simState={simState}
+              {activePath && activeKind === "model" ? (
+                <ReactFlowProvider key={`${loadGen}:${activePath}`}>
+                  <FlowEditor
+                    diagramRef={diagramRef}
+                    path={activePath}
+                    initialModel={parseModelFile(project.contents[activePath])}
+                    onChange={handleDiagramChange}
+                    onInteract={handleInteract}
+                    simState={simState}
+                  />
+                </ReactFlowProvider>
+              ) : activePath && activeKind ? (
+                <FileTextEditor
+                  key={`${loadGen}:${activePath}`}
+                  path={activePath}
+                  kind={activeKind}
+                  text={project.contents[activePath]}
+                  onApply={(text) => commit(updateFile(flushed(), activePath, text))}
                 />
-              </ReactFlowProvider>
+              ) : (
+                <Text size="sm" c="dimmed" p="md" data-testid="no-file-open">
+                  No file open. Add one with Add to Project.
+                </Text>
+              )}
             </Tabs.Panel>
 
             <Tabs.Panel
@@ -399,7 +735,8 @@ export function AaronWorkbench(): ReactElement {
                     size="xs"
                     data-testid="download-bundle-btn"
                     aria-label="Download C generation bundle"
-                    onClick={handleInteract}
+                    onClick={handleDownload}
+                    disabled={!generated?.ok}
                   >
                     Download Bundle
                   </Button>
@@ -412,7 +749,11 @@ export function AaronWorkbench(): ReactElement {
                   data-testid="c-preview-text"
                   aria-label="Generated C source preview"
                 >
-                  {C_PREVIEW_PLACEHOLDER}
+                  {generated === null
+                    ? C_PREVIEW_PLACEHOLDER
+                    : generated.ok
+                      ? `/* ===== ${generated.functionName}.h ===== */\n${generated.header}\n/* ===== ${generated.functionName}.c ===== */\n${generated.source}`
+                      : `/* Generation failed: ${generated.error} */`}
                 </Text>
               </Stack>
             </Tabs.Panel>
@@ -426,7 +767,7 @@ export function AaronWorkbench(): ReactElement {
           <div
             style={{ position: "absolute", inset: 0, bottom: 40, background: "#f8f9fa", overflowY: "auto", zIndex: 10 }}
           >
-            <RightPanelContent interactCount={interactCount} onInteract={handleInteract} />
+            {rightPanel}
           </div>
         ) : (
         <Dock
@@ -442,7 +783,7 @@ export function AaronWorkbench(): ReactElement {
             overflowY: "auto",
           }}
         >
-          <RightPanelContent interactCount={interactCount} onInteract={handleInteract} />
+          {rightPanel}
         </Dock>
         )
       )}
@@ -611,32 +952,42 @@ export function AaronWorkbench(): ReactElement {
         style={{ display: "none" }}
         aria-hidden="true"
       />
+      <Badge data-testid="interact-count" size="sm" aria-label={`Interaction count: ${interactCount}`} style={{ display: "none" }}>
+        {interactCount}
+      </Badge>
+      </div>
     </div>
   );
 }
 
-// ─── Left panel content (extracted for compact/non-compact reuse) ─────────
+const TOP_BAR_HEIGHT = 74;
 
-interface LeftPanelContentProps {
+// ─── Ribbon: block library ─────────────────────────────────────────────────
+
+interface RibbonProps {
   paletteSearch: string;
   setPaletteSearch: (v: string) => void;
   setPaletteFocusIdx: (fn: (i: number) => number) => void;
   filteredPalette: BlockKind[];
   paletteFocusIdx: number;
-  interactCount: number;
+  /** Blocks can only be inserted while a model is open. */
+  enabled: boolean;
 }
 
-function LeftPanelContent({
-  paletteSearch, setPaletteSearch, setPaletteFocusIdx, filteredPalette, paletteFocusIdx, interactCount,
-}: LeftPanelContentProps): ReactElement {
+function Ribbon({
+  paletteSearch, setPaletteSearch, setPaletteFocusIdx, filteredPalette, paletteFocusIdx, enabled,
+}: RibbonProps): ReactElement {
   return (
-    <Stack p="xs" gap="xs" data-testid="left-panel" role="region" aria-label="Block library">
-      <Text fw={700} size="sm" id="left-panel-first-focusable" tabIndex={-1}>
-        Block Library
-      </Text>
-      <Text size="xs" c="dimmed" aria-live="polite">
-        Alt+1 to focus · Alt+2 for canvas
-      </Text>
+    <Group
+      gap={6}
+      px={6}
+      wrap="nowrap"
+      style={{ flex: 1, overflowX: "auto", opacity: enabled ? 1 : 0.5 }}
+      data-testid="block-ribbon"
+      role="toolbar"
+      aria-label="Block library"
+    >
+      <Text size="xs" fw={700} style={{ whiteSpace: "nowrap" }}>Library</Text>
       <TextInput
         size="xs"
         placeholder="Search blocks…"
@@ -646,22 +997,20 @@ function LeftPanelContent({
           setPaletteFocusIdx(() => 0);
         }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown") { e.preventDefault(); setPaletteFocusIdx((i) => Math.min(i + 1, filteredPalette.length - 1)); }
-          else if (e.key === "ArrowUp") { e.preventDefault(); setPaletteFocusIdx((i) => Math.max(i - 1, 0)); }
+          if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); setPaletteFocusIdx((i) => Math.min(i + 1, filteredPalette.length - 1)); }
+          else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); setPaletteFocusIdx((i) => Math.max(i - 1, 0)); }
         }}
         data-testid="block-search-input"
         aria-label="Search blocks"
         id="palette-search"
+        style={{ width: 140, flexShrink: 0 }}
       />
-      <div role="listbox" aria-label="Block palette" data-testid="block-palette">
+      <div role="listbox" aria-orientation="horizontal" aria-label="Block palette" data-testid="block-palette" style={{ display: "flex", gap: 4 }}>
         {filteredPalette.map((kind, idx) => (
-          <PaletteButton key={kind} kind={kind} focused={idx === paletteFocusIdx && paletteSearch.length > 0} data-testid={`palette-btn-${kind}`} />
+          <PaletteButton key={kind} kind={kind} disabled={!enabled} focused={idx === paletteFocusIdx && paletteSearch.length > 0} data-testid={`palette-btn-${kind}`} />
         ))}
       </div>
-      <Badge data-testid="interact-count" size="sm" aria-label={`Interaction count: ${interactCount}`} style={{ display: "none" }}>
-        {interactCount}
-      </Badge>
-    </Stack>
+    </Group>
   );
 }
 
@@ -670,16 +1019,33 @@ function LeftPanelContent({
 interface RightPanelContentProps {
   interactCount: number;
   onInteract: () => void;
+  onGenerate: () => void;
+  onShowPreview: () => void;
+  compiler: ReactElement;
+  generated: GenerateResult | null;
 }
 
-function RightPanelContent({ interactCount, onInteract }: RightPanelContentProps): ReactElement {
+function RightPanelContent({
+  interactCount, onInteract, onGenerate, onShowPreview, compiler, generated,
+}: RightPanelContentProps): ReactElement {
   return (
     <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector and dictionary">
       <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>Inspector</Text>
       <Text size="xs" c="dimmed" data-testid="inspector-hint">
         Select a block on the canvas to inspect its properties.
       </Text>
-      <Button size="xs" data-testid="run-generate-btn" onClick={onInteract} aria-label="Generate C source">Generate C</Button>
+      {compiler}
+      <Button size="xs" data-testid="run-generate-btn" onClick={onGenerate} aria-label="Generate C source">Generate C</Button>
+      {generated && (
+        <Text size="xs" c={generated.ok ? "green" : "red"} data-testid="generate-status" role="status">
+          {generated.ok ? `✓ Generated ${generated.functionName}.c / .h ` : `✗ ${generated.error}`}
+          {generated.ok && (
+            <Button size="compact-xs" variant="subtle" onClick={onShowPreview} data-testid="open-c-preview-btn">
+              Open C Preview
+            </Button>
+          )}
+        </Text>
+      )}
       <Button size="xs" variant="outline" data-testid="interact-btn" onClick={onInteract} aria-label="Interact">Interact</Button>
       <Text size="xs" data-testid="last-interact-label" aria-label={`Interaction count: ${interactCount}`}>Count: {interactCount}</Text>
     </Stack>
@@ -691,12 +1057,14 @@ function RightPanelContent({ interactCount, onInteract }: RightPanelContentProps
 interface PaletteButtonProps {
   kind: BlockKind;
   focused?: boolean;
+  disabled?: boolean;
   "data-testid"?: string;
 }
 
 function PaletteButton({
   kind,
   focused,
+  disabled,
   "data-testid": testId,
 }: PaletteButtonProps): ReactElement {
   const spec = BLOCK_SPECS[kind];
@@ -717,6 +1085,7 @@ function PaletteButton({
       title={`${spec.description} ${spec.typeCue}`}
       data-testid={testId ?? `palette-btn-${kind}`}
       data-palette-kind={kind}
+      disabled={disabled}
       onClick={handleInsert}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -725,22 +1094,22 @@ function PaletteButton({
         }
       }}
       style={{
-        display: "block",
-        width: "100%",
-        textAlign: "left",
-        padding: "4px 8px",
-        marginBottom: 2,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        whiteSpace: "nowrap",
+        padding: "2px 8px",
         border: "1px solid",
         borderColor: focused ? "#228be6" : "#dee2e6",
         borderRadius: 4,
         background: focused ? "#e7f5ff" : "#fff",
-        cursor: "pointer",
+        cursor: disabled ? "not-allowed" : "pointer",
         fontSize: 11,
       }}
     >
       <span style={{ fontWeight: 600 }}>{spec.label}</span>
       <span
-        style={{ marginLeft: 6, color: "#868e96", fontSize: 10, fontStyle: "italic" }}
+        style={{ color: "#868e96", fontSize: 9, fontStyle: "italic" }}
         aria-hidden="true"
       >
         {spec.typeCue}
@@ -812,6 +1181,63 @@ const C_PREVIEW_PLACEHOLDER = `\
 /* Click "Generate C" in the Inspector panel.    */
 `;
 
+// ─── C generation (Rust P1 generator compiled to Wasm) ───────────────────
+
+interface DiagramSnapshot {
+  blocks: Block[];
+  connections: PortConnection[];
+}
+
+/** The open diagram editor: which model file it shows, and its current content. */
+interface DiagramHandle {
+  path: string;
+  snapshot(): DiagramSnapshot & { layout: ModelFile["layout"] };
+}
+
+type GenerateResult =
+  | { ok: true; functionName: string; source: string; header: string }
+  | { ok: false; error: string };
+
+type AaronWasm = typeof import("../tests/fixtures/wasm/aaron_wasm.js");
+let wasmModule: Promise<AaronWasm> | null = null;
+
+/** Generate C for `diagram` as function `name`. Loads the Wasm module on first use. */
+async function generateC(name: string, diagram: DiagramSnapshot): Promise<GenerateResult> {
+  try {
+    wasmModule ??= import("../tests/fixtures/wasm/aaron_wasm.js").then(async (m) => {
+      await m.default();
+      return m;
+    });
+    const wasm = await wasmModule;
+    const res = JSON.parse(
+      wasm.wasm_generate_p1_bundle(
+        JSON.stringify({
+          protocol_version: "aaron/1.0.0",
+          job_id: `gen-${Date.now()}`,
+          model: { id: "model-1", name, ...diagram },
+        })
+      )
+    );
+    return res.status === "ok"
+      ? { ok: true, functionName: res.function_name, source: res.source, header: res.header }
+      : { ok: false, error: String(res.error) };
+  } catch (e) {
+    wasmModule = null; // allow a retry if loading failed
+    return { ok: false, error: `C generator could not load: ${e}` };
+  }
+}
+
+function downloadBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadText(filename: string, text: string): void {
+  downloadBlob(filename, new Blob([text], { type: "text/x-c" }));
+}
+
 // ─── Window API types ────────────────────────────────────────────────────
 
 interface InsertBlockResult {
@@ -846,6 +1272,7 @@ interface AaronEditorAPI {
   searchBlocks(query: string): { blockId: string | null; matched: boolean };
   getConnectionError(): string | null;
   validateDiagramNow(): DiagnosticEntry[];
+  setBlockType(blockId: string, group: number, type: ScalarType): boolean;
 }
 
 interface AaronWorkspaceAPI {
@@ -862,18 +1289,56 @@ interface AaronWorkspaceAPI {
 // ─── Flow diagram (inner component with access to ReactFlow context) ──────
 
 interface FlowEditorProps {
+  diagramRef: React.MutableRefObject<DiagramHandle | null>;
+  path: string;
+  initialModel: ModelFile | null;
+  /** Called after any change to nodes or edges (autosave). */
+  onChange: () => void;
   onInteract: () => void;
   simState: SimState;
 }
 
-function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
+function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simState }: FlowEditorProps): ReactElement {
   const { setViewport, getViewport } = useReactFlow();
 
   // ── Nodes/edges state + refs (always-current for API closures) ───────────
-  const [nodes, setNodes] = useNodesState<BlockNodeData>(INIT_NODES);
-  const [edges, setEdges] = useEdgesState(INIT_EDGES);
-  const nodesRef = useRef<Node<BlockNodeData>[]>(INIT_NODES);
-  const edgesRef = useRef<Edge[]>(INIT_EDGES);
+  const [init] = useState(() => modelToFlow(initialModel));
+  const [nodes, setNodes] = useNodesState<BlockNodeData>(init.nodes);
+  const [edges, setEdges] = useEdgesState(init.edges);
+  const nodesRef = useRef<Node<BlockNodeData>[]>(init.nodes);
+  const edgesRef = useRef<Edge[]>(init.edges);
+  const handle: DiagramHandle = {
+    path,
+    snapshot: () => ({
+      blocks: nodesToBlocks(nodesRef.current),
+      connections: edgesToConnections(edgesRef.current),
+      layout: Object.fromEntries(
+        nodesRef.current.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])
+      ),
+    }),
+  };
+  diagramRef.current = handle;
+  useEffect(() => () => {
+    if (diagramRef.current?.path === path) diagramRef.current = null;
+  }, [diagramRef, path]);
+  useEffect(() => {
+    onChange();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, edges]);
+
+  /** Real ID of `blockId`'s port named `name`. */
+  function portIdFor(blockId: string, name: string): string {
+    const b = nodesRef.current.find((n) => n.id === blockId)?.data.block;
+    return b?.ports.find((p) => p.name === name)?.id ?? portId(blockId, name);
+  }
+  /** Block and port name owning real port ID `id`. */
+  function locatePort(id: string): { blockId: string; name: string } {
+    for (const n of nodesRef.current) {
+      const p = n.data.block.ports.find((q) => q.id === id);
+      if (p) return { blockId: n.id, name: p.name };
+    }
+    return { blockId: blockIdFromPort(id), name: portNameFromId(id) };
+  }
 
   /** Update nodes in both React state and the ref. */
   function applyNodes(n: Node<BlockNodeData>[]): void {
@@ -895,7 +1360,7 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
 
   // ── Undo/redo history ────────────────────────────────────────────────────
   type Snapshot = { nodes: Node<BlockNodeData>[]; edges: Edge[] };
-  const historyRef = useRef<Snapshot[]>([{ nodes: INIT_NODES, edges: INIT_EDGES }]);
+  const historyRef = useRef<Snapshot[]>([{ nodes: init.nodes, edges: init.edges }]);
   const historyIdxRef = useRef(0);
 
   // ── Clipboard ────────────────────────────────────────────────────────────
@@ -909,7 +1374,7 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
   // ── ID counter (stable across re-renders) ────────────────────────────────
-  const idCounterRef = useRef(1000);
+  const idCounterRef = useRef(init.maxId);
   function nextId(prefix: string): string {
     return `${prefix}-${++idCounterRef.current}`;
   }
@@ -1039,18 +1504,17 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
       return { success: false, reason: result.reason };
     }
 
-    const fromBlockId = blockIdFromPort(fromPortId);
-    const fromHandle = portNameFromId(fromPortId);
-    const toBlockId = blockIdFromPort(toPortId);
-    const toHandle = portNameFromId(toPortId);
+    const from = locatePort(fromPortId);
+    const to = locatePort(toPortId);
 
     const connectionId = nextId("conn");
     const newEdge: Edge = {
       id: connectionId,
-      source: fromBlockId,
-      sourceHandle: fromHandle,
-      target: toBlockId,
-      targetHandle: toHandle,
+      source: from.blockId,
+      sourceHandle: from.name,
+      target: to.blockId,
+      targetHandle: to.name,
+      data: { from_port: fromPortId, to_port: toPortId },
     };
 
     const newEdges = [...curEdges, newEdge];
@@ -1059,6 +1523,50 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
     setConnectionError(null);
     runValidation(curNodes, newEdges);
     return { success: true, connectionId };
+  }
+
+  // ── Set a block's port type group; drops connections that no longer type-check ──
+  function setBlockType(blockId: string, group: number, type: ScalarType): boolean {
+    const curNodes = nodesRef.current;
+    const node = curNodes.find((n) => n.id === blockId);
+    const g = node && typeGroups(node.data.block.kind)[group];
+    if (!node || !g || !g.allowed.includes(type)) return false;
+    const block = node.data.block;
+    const ports = block.ports.map((p) => (g.ports.includes(p.name) ? { ...p, signal_type: type } : p));
+    const newNodes = curNodes.map((n) =>
+      n.id === blockId ? { ...n, data: { ...n.data, block: { ...block, ports } } } : n
+    );
+    const typeOf = new Map(
+      nodesToBlocks(newNodes).flatMap((b) => b.ports.map((p) => [`${b.id}:${p.name}`, p.signal_type] as const))
+    );
+    const newEdges = edgesRef.current.filter((e) => {
+      if (e.source !== blockId && e.target !== blockId) return true;
+      return typeOf.get(`${e.source}:${e.sourceHandle}`) === typeOf.get(`${e.target}:${e.targetHandle}`);
+    });
+    pushHistory(newNodes, newEdges);
+    applyNodes(newNodes);
+    applyEdges(newEdges);
+    runValidation(newNodes, newEdges);
+    onInteract();
+    return true;
+  }
+
+  // ── Delete selected blocks and connections (Del / Backspace) ─────────────
+  function deleteSelected(): boolean {
+    const curNodes = nodesRef.current;
+    const curEdges = edgesRef.current;
+    const gone = new Set(curNodes.filter((n) => n.selected).map((n) => n.id));
+    const newNodes = curNodes.filter((n) => !gone.has(n.id));
+    const newEdges = curEdges.filter(
+      (e) => !e.selected && !gone.has(e.source) && !gone.has(e.target)
+    );
+    if (newNodes.length === curNodes.length && newEdges.length === curEdges.length) return false;
+    pushHistory(newNodes, newEdges);
+    applyNodes(newNodes);
+    applyEdges(newEdges);
+    selectedIdsRef.current = new Set();
+    runValidation(newNodes, newEdges);
+    return true;
   }
 
   // ── Delete connection ─────────────────────────────────────────────────────
@@ -1145,10 +1653,7 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
 
     const newNodes: Node<BlockNodeData>[] = cb.nodes.map((n) => {
       const newId = idMap.get(n.id)!;
-      const newPorts = n.data.block.ports.map((p) => ({
-        ...p,
-        id: p.id.replace(n.id, newId),
-      }));
+      const newPorts = n.data.block.ports.map((p) => ({ ...p, id: portId(newId, p.name) }));
       const newBlock: Block = { ...n.data.block, id: newId, ports: newPorts };
       return {
         ...n,
@@ -1165,7 +1670,7 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
       const newTgt = idMap.get(e.target);
       const newId = nextId("conn");
       newConnectionIds.push(newId);
-      return { ...e, id: newId, source: newSrc ?? e.source, target: newTgt ?? e.target };
+      return { ...e, id: newId, source: newSrc ?? e.source, target: newTgt ?? e.target, data: undefined };
     });
 
     const deselected = curNodes.map((n) => ({ ...n, selected: false }));
@@ -1206,6 +1711,12 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
     function onKeyDown(e: KeyboardEvent) {
       const isMac = navigator.platform.startsWith("Mac");
       const ctrl = isMac ? e.metaKey : e.ctrlKey;
+      const t = e.target as HTMLElement | null;
+      const typing = !!t?.closest("input, textarea, select, [contenteditable='true']");
+      if ((e.key === "Delete" || e.key === "Backspace") && !ctrl && !typing) {
+        if (deleteSelected()) e.preventDefault();
+        return;
+      }
       if (!ctrl) return;
       switch (e.key.toLowerCase()) {
         case "z":
@@ -1229,8 +1740,8 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
   const onConnect = useCallback(
     (connection: FlowConnection) => {
       if (!connection.source || !connection.target) return;
-      const fromPortId = portId(connection.source, connection.sourceHandle ?? "out");
-      const toPortId = portId(connection.target, connection.targetHandle ?? "in");
+      const fromPortId = portIdFor(connection.source, connection.sourceHandle ?? "out");
+      const toPortId = portIdFor(connection.target, connection.targetHandle ?? "in");
       connectPorts(fromPortId, toPortId);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1241,8 +1752,8 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
   const isValidConnection = useCallback(
     (connection: FlowConnection): boolean => {
       if (!connection.source || !connection.target) return false;
-      const fromPortId = portId(connection.source, connection.sourceHandle ?? "out");
-      const toPortId = portId(connection.target, connection.targetHandle ?? "in");
+      const fromPortId = portIdFor(connection.source, connection.sourceHandle ?? "out");
+      const toPortId = portIdFor(connection.target, connection.targetHandle ?? "in");
       const blocks = nodesToBlocks(nodesRef.current);
       const conns = edgesToConnections(edgesRef.current);
       const result = validateConnection(fromPortId, toPortId, blocks, conns);
@@ -1307,6 +1818,7 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
       searchBlocks,
       getConnectionError: () => connectionError,
       validateDiagramNow,
+      setBlockType,
     };
 
     (window as unknown as { aaronEditor: AaronEditorAPI }).aaronEditor = editorApi;
@@ -1385,46 +1897,21 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <>
+    <SetBlockTypeContext.Provider value={setBlockType}>
       <ReactFlow
         nodes={nodesWithState}
         edges={edges}
         nodeTypes={nodeTypes}
-        onNodesChange={(changes) => {
-          // Defer position-only changes so they don't bypass history
-          setNodes((nds) => {
-            let updated = nds;
-            for (const c of changes) {
-              if (c.type === "position" && c.position) {
-                updated = updated.map((n) =>
-                  n.id === c.id ? { ...n, position: c.position! } : n
-                );
-              } else if (c.type === "select") {
-                updated = updated.map((n) =>
-                  n.id === c.id ? { ...n, selected: c.selected } : n
-                );
-              } else if (c.type === "remove") {
-                updated = updated.filter((n) => n.id !== c.id);
-              }
-            }
-            return updated;
-          });
-        }}
-        onEdgesChange={(changes) => {
-          setEdges((eds) => {
-            let updated = eds;
-            for (const c of changes) {
-              if (c.type === "remove") {
-                updated = updated.filter((e) => e.id !== c.id);
-              }
-            }
-            return updated;
-          });
-        }}
+        // Apply every change (incl. "dimensions": dropping it leaves nodes
+        // unmeasured, so ReactFlow hides them on each update and clicks fall
+        // through to the pane, clearing the selection).
+        onNodesChange={(changes) => setNodes((nds) => applyNodeChanges(changes, nds))}
+        onEdgesChange={(changes) => setEdges((eds) => applyEdgeChanges(changes, eds))}
         onConnect={onConnect}
         isValidConnection={isValidConnection}
         onMoveEnd={handleMoveEnd}
         onSelectionChange={onSelectionChange}
+        deleteKeyCode={null}
         fitView
         style={{ width: "100%", height: "100%" }}
         aria-label="Block diagram canvas"
@@ -1458,6 +1945,6 @@ function FlowEditor({ onInteract, simState }: FlowEditorProps): ReactElement {
           {connectionError}
         </div>
       )}
-    </>
+    </SetBlockTypeContext.Provider>
   );
 }

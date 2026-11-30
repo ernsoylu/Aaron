@@ -6,7 +6,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "check:schema": "ts-node scripts/check-schema.ts",
-    "build:wasm": "wasm-pack build ../../crates/aaron-wasm --target web --features wasm-bindgen-api && cp ../../crates/aaron-wasm/pkg/aaron_wasm.js tests/fixtures/wasm/ && cp ../../crates/aaron-wasm/pkg/aaron_wasm_bg.wasm tests/fixtures/wasm/",
+    "build:wasm": "wasm-pack build ../../crates/aaron-wasm --target web --features wasm-bindgen-api && cp ../../crates/aaron-wasm/pkg/aaron_wasm.js ../../crates/aaron-wasm/pkg/aaron_wasm.d.ts tests/fixtures/wasm/ && cp ../../crates/aaron-wasm/pkg/aaron_wasm_bg.wasm tests/fixtures/wasm/",
     "build:app": "vite build",
     "dev": "vite",
     "pretest:e2e": "npm run build:app",

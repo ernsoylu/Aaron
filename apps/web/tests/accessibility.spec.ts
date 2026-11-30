@@ -140,7 +140,7 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
       await loadWorkbench(page);
 
       const panelTests: Array<[string, string]> = [
-        ["left-panel", "library"],
+        ["left-panel", "project"],
         ["center-area", "diagram"],
         ["right-panel", "inspector"],
         ["bottom-panel", "simulation"],

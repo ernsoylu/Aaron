@@ -246,29 +246,28 @@ fn zoh_at<'a>(entries: &'a [CliEntry], tick: u64) -> Option<&'a serde_json::Valu
 // ============================================================================
 
 fn c_literal(val: &serde_json::Value, ty: &ScalarType) -> String {
-    match ty {
-        ScalarType::Bool => {
-            if val.as_bool().unwrap_or(false) { "true".to_string() }
-            else { "false".to_string() }
-        }
-        ScalarType::I16 => format!("(int16_t){}", val.as_i64().unwrap_or(0)),
-        ScalarType::U8  => format!("(uint8_t){}", val.as_u64().unwrap_or(0)),
-    }
+    aaron_core::codegen::ctypes::c_literal(&to_signal_value(val, ty))
 }
 
+/// printf conversion used to report a mismatching value of type `ty`.
 fn c_cmp_format(ty: &ScalarType) -> &'static str {
     match ty {
-        ScalarType::Bool => "%d",
-        ScalarType::I16  => "%d",
-        ScalarType::U8   => "%u",
+        ScalarType::Bool | ScalarType::I8 | ScalarType::I16 => "%d",
+        ScalarType::U8 | ScalarType::U16 => "%u",
+        ScalarType::I32 | ScalarType::I64 => "%lld",
+        ScalarType::U32 | ScalarType::U64 => "%llu",
+        ScalarType::F32 | ScalarType::F64 => "%.17g",
     }
 }
 
+/// Cast matching `c_cmp_format` (printf varargs need the promoted type).
 fn c_cmp_cast(ty: &ScalarType) -> &'static str {
     match ty {
-        ScalarType::Bool => "(int)",
-        ScalarType::I16  => "(int)",
-        ScalarType::U8   => "(unsigned)",
+        ScalarType::Bool | ScalarType::I8 | ScalarType::I16 => "(int)",
+        ScalarType::U8 | ScalarType::U16 => "(unsigned)",
+        ScalarType::I32 | ScalarType::I64 => "(long long)",
+        ScalarType::U32 | ScalarType::U64 => "(unsigned long long)",
+        ScalarType::F32 | ScalarType::F64 => "(double)",
     }
 }
 
@@ -395,22 +394,14 @@ pub fn generate_test_driver_c(fname: &str, model: &Model, suites: &[CliSuite]) -
                             if let Some(v) = val {
                                 c_literal(v, ty)
                             } else {
-                                match ty {
-                                    ScalarType::Bool => "false".to_string(),
-                                    ScalarType::I16  => "(int16_t)0".to_string(),
-                                    ScalarType::U8   => "(uint8_t)0".to_string(),
-                                }
+                                aaron_core::codegen::ctypes::c_literal(&SignalValue::default_for(ty))
                             }
                         })
                         .collect();
                     let arg_str = args.join(", ");
                     let (out_field_name, out_ty) = &mm.out_field;
                     // out_field_name is the c type name for the return value; use a local var
-                    let ret_ty = match out_ty {
-                        ScalarType::Bool => "bool",
-                        ScalarType::I16  => "int16_t",
-                        ScalarType::U8   => "uint8_t",
-                    };
+                    let ret_ty = out_ty.c_name();
                     s.push_str(&format!("        {ret_ty} _result = {fname}({arg_str});\n"));
                     let _ = out_field_name; // return value, not a struct field for pure
 
@@ -750,14 +741,13 @@ fn suite_result_to_run_result(
 // Convert CliSuite → harness::TestSuite (for MIL runner)
 // ============================================================================
 
+/// Parse an authored stimulus/expectation value; an invalid one is reported
+/// and replaced by the type's zero so the run still produces a verdict.
 fn to_signal_value(val: &serde_json::Value, ty: &ScalarType) -> SignalValue {
-    match ty {
-        ScalarType::Bool => SignalValue::Bool(val.as_bool().unwrap_or(false)),
-        ScalarType::I16 => SignalValue::I16(
-            val.as_i64().unwrap_or(0).clamp(i16::MIN as i64, i16::MAX as i64) as i16,
-        ),
-        ScalarType::U8 => SignalValue::U8(val.as_u64().unwrap_or(0).min(255) as u8),
-    }
+    SignalValue::from_json(val, ty).unwrap_or_else(|e| {
+        eprintln!("warning: invalid {} value {val}: {e}; using 0", ty.c_name());
+        SignalValue::default_for(ty)
+    })
 }
 
 fn cli_suite_to_harness(suite: &CliSuite, mm: &ModelMap) -> TestSuite {

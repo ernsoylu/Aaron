@@ -563,8 +563,8 @@ pub fn round_ties_to_even(x: f64) -> i64 {
 ///
 /// Formula: `raw = round_ties_to_even((physical - bias) / scale)`
 ///
-/// Returns `None` if scale/bias cannot be parsed, scale is zero, or the result
-/// overflows the type range.
+/// Returns `None` if scale/bias cannot be parsed, scale is zero, the result
+/// overflows the type range, or the type is a float (no raw encoding).
 pub fn physical_to_raw(
     physical: f64,
     scale_str: Option<&str>,
@@ -579,13 +579,13 @@ pub fn physical_to_raw(
     let raw_f = (physical - bias) / scale;
     let raw_i = round_ties_to_even(raw_f);
 
-    // Clamp to type bounds.
+    // Clamp to type bounds. Floats store the physical value directly and have
+    // no raw integer encoding.
     let (lo, hi) = match signal_type {
-        ScalarType::I16 => (i16::MIN as i64, i16::MAX as i64),
-        ScalarType::U8 => (0, u8::MAX as i64),
         ScalarType::Bool => (0, 1),
+        t => t.int_range()?,
     };
-    if raw_i < lo || raw_i > hi {
+    if (raw_i as i128) < lo || (raw_i as i128) > hi {
         return None; // out of range — caller must reject the edit
     }
     Some(raw_i)

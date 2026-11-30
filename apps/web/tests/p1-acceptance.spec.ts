@@ -1065,7 +1065,7 @@ test.describe("F15 — workspace-accessibility (ARN-WORK-001, ARN-WORK-002)", ()
   }) => {
     await loadUI(page);
     const panels = [
-      ["left-panel", "library"],
+      ["left-panel", "project"],
       ["center-area", "diagram"],
       ["right-panel", "inspector"],
       ["bottom-panel", "simulation"],

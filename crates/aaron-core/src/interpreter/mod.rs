@@ -176,7 +176,7 @@ fn eval_node(
             if read(control)?.as_bool() { read(true_branch) } else { read(false_branch) }
         }
         IrNodeKind::BitwiseAnd { lhs, rhs } => {
-            Ok(SignalValue::bitwise_and_u8(&read(lhs)?, &read(rhs)?))
+            Ok(SignalValue::bitwise_and(&read(lhs)?, &read(rhs)?))
         }
         IrNodeKind::Probe { input } => read(input),
         IrNodeKind::UnitDelay { .. } => {

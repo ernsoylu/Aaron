@@ -41,16 +41,98 @@ impl Default for TickCount {
 // Scalar types (P1)
 // ---------------------------------------------------------------------------
 
-/// P1 scalar signal and parameter types.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Scalar signal and parameter types: `bool`, the `<stdint.h>` fixed-width
+/// integers and IEEE-754 `float`/`double`. Serialized as `bool`, `i8` … `u64`,
+/// `f32`, `f64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScalarType {
     /// C `bool` / `<stdbool.h>`
     Bool,
-    /// C `int16_t` / `<stdint.h>`
-    I16,
-    /// C `uint8_t` / `<stdint.h>`
+    /// C `int8_t`
+    I8,
+    /// C `uint8_t`
     U8,
+    /// C `int16_t`
+    I16,
+    /// C `uint16_t`
+    U16,
+    /// C `int32_t`
+    I32,
+    /// C `uint32_t`
+    U32,
+    /// C `int64_t`
+    I64,
+    /// C `uint64_t`
+    U64,
+    /// C `float` (IEEE-754 binary32)
+    F32,
+    /// C `double` (IEEE-754 binary64)
+    F64,
+}
+
+impl ScalarType {
+    /// Every scalar type, in declaration order.
+    pub const ALL: [ScalarType; 11] = [
+        ScalarType::Bool, ScalarType::I8, ScalarType::U8, ScalarType::I16, ScalarType::U16,
+        ScalarType::I32, ScalarType::U32, ScalarType::I64, ScalarType::U64,
+        ScalarType::F32, ScalarType::F64,
+    ];
+
+    /// The C spelling of this type.
+    pub fn c_name(self) -> &'static str {
+        match self {
+            ScalarType::Bool => "bool",
+            ScalarType::I8 => "int8_t",
+            ScalarType::U8 => "uint8_t",
+            ScalarType::I16 => "int16_t",
+            ScalarType::U16 => "uint16_t",
+            ScalarType::I32 => "int32_t",
+            ScalarType::U32 => "uint32_t",
+            ScalarType::I64 => "int64_t",
+            ScalarType::U64 => "uint64_t",
+            ScalarType::F32 => "float",
+            ScalarType::F64 => "double",
+        }
+    }
+
+    /// Inclusive value range of an integer type; `None` for bool and floats.
+    pub fn int_range(self) -> Option<(i128, i128)> {
+        Some(match self {
+            ScalarType::I8 => (i8::MIN as i128, i8::MAX as i128),
+            ScalarType::U8 => (0, u8::MAX as i128),
+            ScalarType::I16 => (i16::MIN as i128, i16::MAX as i128),
+            ScalarType::U16 => (0, u16::MAX as i128),
+            ScalarType::I32 => (i32::MIN as i128, i32::MAX as i128),
+            ScalarType::U32 => (0, u32::MAX as i128),
+            ScalarType::I64 => (i64::MIN as i128, i64::MAX as i128),
+            ScalarType::U64 => (0, u64::MAX as i128),
+            ScalarType::Bool | ScalarType::F32 | ScalarType::F64 => return None,
+        })
+    }
+
+    pub fn is_int(self) -> bool {
+        self.int_range().is_some()
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, ScalarType::F32 | ScalarType::F64)
+    }
+
+    /// Integer or floating point (anything arithmetic, i.e. not bool).
+    pub fn is_numeric(self) -> bool {
+        self != ScalarType::Bool
+    }
+
+    /// Storage size in bytes.
+    pub fn size_bytes(self) -> usize {
+        match self {
+            ScalarType::Bool | ScalarType::I8 | ScalarType::U8 => 1,
+            ScalarType::I16 | ScalarType::U16 => 2,
+            ScalarType::I32 | ScalarType::U32 | ScalarType::F32 => 4,
+            ScalarType::I64 | ScalarType::U64 | ScalarType::F64 => 8,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

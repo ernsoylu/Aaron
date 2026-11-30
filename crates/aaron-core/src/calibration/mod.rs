@@ -66,11 +66,7 @@ impl CalibrationEntry {
     /// Returns `None` if scale or bias is missing or unparseable.
     /// For display purposes only — never alters the raw stored value.
     pub fn physical_value(&self, raw: &SignalValue) -> Option<f64> {
-        let raw_f = match raw {
-            SignalValue::I16(v) => *v as f64,
-            SignalValue::U8(v) => *v as f64,
-            SignalValue::Bool(b) => *b as u8 as f64,
-        };
+        let raw_f = raw.as_f64();
         let scale: f64 = self.scale.as_deref().unwrap_or("1.0").parse().ok()?;
         let bias: f64  = self.bias.as_deref().unwrap_or("0.0").parse().ok()?;
         Some(scale * raw_f + bias)
@@ -172,11 +168,9 @@ impl CalibrationStore {
                     let rhs_val = candidate.get(rhs_id);
                     match (lhs_val, rhs_val) {
                         (Some(lv), Some(rv)) => {
-                            let violated = match (lv, rv) {
-                                (SignalValue::I16(l), SignalValue::I16(r)) => l >= r,
-                                (SignalValue::U8(l),  SignalValue::U8(r))  => l >= r,
-                                _ => false,
-                            };
+                            // Violated unless lhs < rhs (mixed types or NaN never satisfy).
+                            let violated = lv.signal_type() != rv.signal_type()
+                                || lv.partial_cmp_same(rv) != Some(std::cmp::Ordering::Less);
                             if violated {
                                 violations.push(ConstraintViolation {
                                     constraint_desc: format!(
