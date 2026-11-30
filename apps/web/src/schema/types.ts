@@ -80,7 +80,36 @@ export type BlockKind =
   | "switch"
   | "bitwise_and"
   | "unit_delay"
-  | "probe";
+  | "probe"
+  // Library blocks (Rust `library.rs`)
+  | "ground"
+  | "terminator"
+  | "product"
+  | "divide"
+  | "gain"
+  | "unary_minus"
+  | "abs"
+  | "sign"
+  | "min_max"
+  | "dead_zone"
+  | "modulo"
+  | "saturation_dynamic"
+  | "rounding"
+  | "logical"
+  | "bitwise"
+  | "bit_not"
+  | "shift"
+  | "interval"
+  | "delay"
+  | "detect"
+  | "counter"
+  | "relay"
+  | "rate_limiter"
+  | "discrete_integrator"
+  | "low_pass"
+  | "conditional_hold"
+  | "pid"
+  | "lookup_1d";
 
 // ---------------------------------------------------------------------------
 // Block instance

@@ -49,18 +49,21 @@ pub struct SimState {
     pub tick: u64,
     /// Unit Delay state values, keyed by block ID.
     pub delay_states: BTreeMap<StableId, SignalValue>,
+    /// Library block state slots, keyed by block ID.
+    pub lib_states: BTreeMap<StableId, Vec<SignalValue>>,
 }
 
 impl SimState {
     /// Create a new, uninitialized simulation state.
     pub fn new() -> Self {
-        SimState { tick: 0, delay_states: BTreeMap::new() }
+        SimState { tick: 0, delay_states: BTreeMap::new(), lib_states: BTreeMap::new() }
     }
 
     /// Reset to initial state: tick 0, all Unit Delay states cleared.
     pub fn reset(&mut self) {
         self.tick = 0;
         self.delay_states.clear();
+        self.lib_states.clear();
     }
 }
 
@@ -104,6 +107,14 @@ pub fn tick_step(
             // Already seeded; skip re-evaluation.
             continue;
         }
+        if let IrNodeKind::Lib { op, inputs } = &node.kind {
+            let s = state.lib_states.entry(node.source_block_id.clone()).or_insert_with(|| op.init_state());
+            // Non-feedthrough outputs depend on state only; their inputs may
+            // not be evaluated yet (they close a feedback loop).
+            let u = if op.feedthrough() { read_all(&sig, inputs)? } else { Vec::new() };
+            sig.insert(node.output_port_id.clone(), op.eval(node.output_type, &u, s));
+            continue;
+        }
         let val = eval_node(node, &sig, inputs, calibration)?;
         sig.insert(node.output_port_id.clone(), val);
     }
@@ -119,10 +130,22 @@ pub fn tick_step(
         }
     }
 
+    let mut staged_lib: Vec<(StableId, Vec<SignalValue>)> = Vec::new();
+    for node in &graph.nodes {
+        if let IrNodeKind::Lib { op, inputs } = &node.kind {
+            let s = &state.lib_states[&node.source_block_id];
+            if !s.is_empty() {
+                let u = read_all(&sig, inputs)?;
+                staged_lib.push((node.source_block_id.clone(), op.next_state(&u, s, sig[&node.output_port_id])));
+            }
+        }
+    }
+
     // Phase 4: Commit staged states.
     for (k, v) in staged {
         state.delay_states.insert(k, v);
     }
+    state.lib_states.extend(staged_lib);
 
     state.tick += 1;
 
@@ -130,6 +153,12 @@ pub fn tick_step(
     sig.get(&graph.output_signal)
         .cloned()
         .ok_or_else(|| InterpError::MissingSignal { port_id: graph.output_signal.clone() })
+}
+
+fn read_all(sig: &SignalMap, ids: &[StableId]) -> Result<Vec<SignalValue>, InterpError> {
+    ids.iter()
+        .map(|id| sig.get(id).copied().ok_or_else(|| InterpError::MissingSignal { port_id: id.clone() }))
+        .collect()
 }
 
 fn eval_node(
@@ -179,6 +208,7 @@ fn eval_node(
             Ok(SignalValue::bitwise_and(&read(lhs)?, &read(rhs)?))
         }
         IrNodeKind::Probe { input } => read(input),
+        IrNodeKind::Lib { .. } => unreachable!("library nodes are evaluated in tick_step"),
         IrNodeKind::UnitDelay { .. } => {
             // Pre-seeded in Phase 1; reached only if something went wrong.
             sig.get(&node.output_port_id)

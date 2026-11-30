@@ -90,9 +90,9 @@ fn compare_op_from_json(params: &serde_json::Value) -> Result<CompareOp, String>
     let op_str = params
         .get("op")
         .and_then(|v| v.as_str())
-        .ok_or("Compare block missing \"op\" parameter (expected \">=\" | \"<=\" | \"!=\")")?;
+        .ok_or("Compare block missing \"op\" parameter (expected one of < <= == != >= >)")?;
     CompareOp::from_str(op_str)
-        .ok_or_else(|| format!("unknown compare op {op_str:?}; expected \">=\" | \"<=\" | \"!=\""))
+        .ok_or_else(|| format!("unknown compare op {op_str:?}; expected one of < <= == != >= >"))
 }
 
 // ---------------------------------------------------------------------------
@@ -450,6 +450,13 @@ fn build_ir_node_kind(
             );
             return Err(diags);
         }
+    }
+
+    if let Some(res) = crate::library::lib_op(block) {
+        let op = res.map_err(|(code, msg)| vec![Diagnostic::error(code, msg).with_block(&block.id)])?;
+        let out = output_port.expect("lib_op checks the output port");
+        let inputs = input_ports.iter().map(|p| resolve(&p.id).unwrap_or_else(|| p.id.clone())).collect();
+        return Ok((out.id.clone(), out.signal_type, IrNodeKind::Lib { op, inputs }));
     }
 
     match &block.kind {
@@ -912,16 +919,7 @@ fn build_ir_node_kind(
         }
 
         BlockKind::Probe => {
-            let out = match output_port {
-                Some(p) => p,
-                None => {
-                    diags.push(
-                        Diagnostic::error("E006", "Probe block has no output port")
-                            .with_block(&block.id),
-                    );
-                    return Err(diags);
-                }
-            };
+            let out = output_port.expect("sink probes are skipped by validate_model");
             if input_ports.is_empty() {
                 diags.push(
                     Diagnostic::error("E006", "Probe block needs an input port")
@@ -933,6 +931,8 @@ fn build_ir_node_kind(
                 .unwrap_or_else(|| input_ports[0].id.clone());
             Ok((out.id.clone(), out.signal_type.clone(), IrNodeKind::Probe { input: input_sig }))
         }
+        BlockKind::Terminator => unreachable!("sinks are skipped by validate_model"),
+        _ => unreachable!("library kinds are handled above"),
     }
 }
 
@@ -1092,7 +1092,12 @@ pub fn validate_model(model: &Model) -> Result<IrGraph, Vec<Diagnostic>> {
                     Some(b) => b,
                     None => continue,
                 };
-                if block.kind == BlockKind::Outport {
+                // Outport is the function result; Terminator and output-less
+                // Probes are sinks with no runtime value.
+                let sink = block.kind == BlockKind::Terminator
+                    || (block.kind == BlockKind::Probe
+                        && !block.ports.iter().any(|p| p.direction == PortDirection::Out));
+                if block.kind == BlockKind::Outport || sink {
                     continue;
                 }
                 match build_ir_node_kind(block, &driver, &maps) {

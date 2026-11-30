@@ -293,6 +293,12 @@ pub enum CompareOp {
     LessEq,
     /// `!=`
     NotEq,
+    /// `<`
+    Less,
+    /// `>`
+    Greater,
+    /// `==`
+    Eq,
 }
 
 impl CompareOp {
@@ -304,6 +310,9 @@ impl CompareOp {
             CompareOp::GreaterEq => matches!(ord, Some(Greater | Equal)),
             CompareOp::LessEq => matches!(ord, Some(Less | Equal)),
             CompareOp::NotEq => ord != Some(Equal),
+            CompareOp::Less => ord == Some(Less),
+            CompareOp::Greater => ord == Some(Greater),
+            CompareOp::Eq => ord == Some(Equal),
         }
     }
 
@@ -312,6 +321,9 @@ impl CompareOp {
             ">=" => Some(CompareOp::GreaterEq),
             "<=" => Some(CompareOp::LessEq),
             "!=" => Some(CompareOp::NotEq),
+            "<" => Some(CompareOp::Less),
+            ">" => Some(CompareOp::Greater),
+            "==" => Some(CompareOp::Eq),
             _ => None,
         }
     }
@@ -376,6 +388,9 @@ pub enum IrNodeKind {
     },
     /// Passthrough with scope recording.
     Probe { input: StableId },
+    /// Library block (`crate::library`); `inputs` are the driving output
+    /// ports in port order. State, if any, is keyed by the source block ID.
+    Lib { op: crate::library::LibOp, inputs: Vec<StableId> },
 }
 
 // ---------------------------------------------------------------------------

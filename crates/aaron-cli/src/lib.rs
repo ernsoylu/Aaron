@@ -216,7 +216,7 @@ pub fn build_model_map(model: &Model) -> ModelMap {
         }
     }
 
-    let is_stateful = model.blocks.iter().any(|b| b.kind == BlockKind::UnitDelay);
+    let is_stateful = model.blocks.iter().any(aaron_core::library::is_stateful_block);
     let has_cal = model.blocks.iter().any(|b| b.kind == BlockKind::Parameter);
 
     ModelMap {

@@ -592,10 +592,10 @@ fn emit_one_block(
                 .and_then(|v| v.as_str())
                 .unwrap_or("!=");
             // Allowlist: the op is emitted verbatim as a C operator.
-            if !matches!(op_str, ">=" | "<=" | "!=") {
+            if !matches!(op_str, "<" | "<=" | "==" | "!=" | ">=" | ">") {
                 return Err(P1GeneratorError::UnsupportedBlock {
                     block_id: bid.clone(),
-                    kind: format!("Compare with op {op_str:?} (allowed: >=, <=, !=)"),
+                    kind: format!("Compare with op {op_str:?} (allowed: < <= == != >= >)"),
                 });
             }
             let out_port = single_output(block).unwrap();
@@ -655,6 +655,8 @@ fn emit_one_block(
         }
 
         // --- Probe (passthrough, excluded from production generation) ---
+        BlockKind::Probe if single_output(block).is_none() => {} // sink probe
+        BlockKind::Terminator => {}
         BlockKind::Probe => {
             let in_port = find_in_by_name(block, "in")
                 .or_else(|| all_inputs(block).into_iter().next())
@@ -669,8 +671,57 @@ fn emit_one_block(
             out.push_str(&format!("    {narrow} {var_name} = {in_var};\n"));
             port_var.insert(out_port.id.clone(), var_name);
         }
+
+        // --- Library blocks (see crate::library) ---
+        _ => {
+            let op = lib_op_of(block)?;
+            let out_port = single_output(block).unwrap();
+            let ty = out_port.signal_type;
+            let in_vars = if op.feedthrough() { lib_inputs(block, driver, port_var)? } else { Vec::new() };
+            let var_name = format!("{cname}_out");
+            let (decls, expr) = op.emit(ty, &in_vars, &lib_state_slots(block, &op), &format!("{cname}_tmp"));
+            out.push_str(&format!("    /* aaron:{bid} */\n"));
+            for d in decls {
+                out.push_str(&format!("    {d}\n"));
+            }
+            out.push_str(&format!("    {} {var_name} = {expr};\n", ty.c_name()));
+            port_var.insert(out_port.id.clone(), var_name);
+        }
     }
     Ok(())
+}
+
+fn lib_op_of(block: &Block) -> Result<crate::library::LibOp, P1GeneratorError> {
+    match crate::library::lib_op(block) {
+        Some(Ok(op)) => Ok(op),
+        Some(Err((_, msg))) => Err(P1GeneratorError::UnsupportedBlock { block_id: block.id.clone(), kind: msg }),
+        None => Err(P1GeneratorError::UnsupportedBlock { block_id: block.id.clone(), kind: format!("{:?}", block.kind) }),
+    }
+}
+
+fn lib_inputs(
+    block: &Block,
+    driver: &HashMap<&StableId, &StableId>,
+    port_var: &HashMap<StableId, String>,
+) -> Result<Vec<String>, P1GeneratorError> {
+    all_inputs(block).iter().map(|p| resolve_var(&p.id, &block.id, &p.name, driver, port_var)).collect()
+}
+
+/// `state->{name}_s{i}` lvalues of a library block's state slots.
+fn lib_state_slots(block: &Block, op: &crate::library::LibOp) -> Vec<String> {
+    (0..op.init_state().len()).map(|i| format!("state->{}_s{i}", c_ident(&block.name))).collect()
+}
+
+/// Stateful library blocks sorted by block ID, with their parsed op.
+fn sorted_lib_states(model: &Model) -> Vec<(&Block, crate::library::LibOp)> {
+    let mut v: Vec<_> = model.blocks.iter()
+        .filter_map(|b| match crate::library::lib_op(b) {
+            Some(Ok(op)) if !op.init_state().is_empty() => Some((b, op)),
+            _ => None,
+        })
+        .collect();
+    v.sort_by_key(|(b, _)| b.id.as_str());
+    v
 }
 
 /// Emit an Add/Subtract block (`op` is `+` or `-`) into `out`.
@@ -704,7 +755,7 @@ struct FunctionProfile {
 }
 
 fn detect_profile(model: &Model) -> FunctionProfile {
-    let is_stateful = model.blocks.iter().any(|b| b.kind == BlockKind::UnitDelay);
+    let is_stateful = model.blocks.iter().any(crate::library::is_stateful_block);
     let has_cal = model.blocks.iter().any(|b| b.kind == BlockKind::Parameter);
     FunctionProfile { is_stateful, has_cal }
 }
@@ -882,6 +933,14 @@ fn emit_stateful_header(
         let cty = c_type_name(&op.signal_type);
         s.push_str(&format!("    {cty} {field}; /* aaron:{bid} */\n", bid = delay_blk.id));
     }
+    for (blk, op) in sorted_lib_states(model) {
+        for (i, v) in op.init_state().iter().enumerate() {
+            s.push_str(&format!(
+                "    {} {}_s{i}; /* aaron:{} */\n",
+                v.signal_type().c_name(), c_ident(&blk.name), blk.id
+            ));
+        }
+    }
     s.push_str(&format!("}} {fname}_State;\n\n"));
 
     // In struct
@@ -1006,6 +1065,11 @@ fn emit_stateful_source(
             bid = delay_blk.id
         ));
     }
+    for (blk, op) in sorted_lib_states(model) {
+        for (slot, v) in lib_state_slots(blk, &op).iter().zip(op.init_state()) {
+            s.push_str(&format!("    {slot} = {}; /* aaron:{} */\n", c_literal(&v), blk.id));
+        }
+    }
     s.push_str("}\n\n");
 
     // ── _Step ──
@@ -1078,6 +1142,20 @@ fn emit_stateful_source(
                 "    state->{field} = {new_val}; /* aaron:{bid} */\n",
                 bid = delay_blk.id
             ));
+        }
+    }
+    let lib_states = sorted_lib_states(model);
+    if !lib_states.is_empty() {
+        s.push_str("\n    /* Phase 3: commit library block state (slot order) */\n");
+        for (blk, op) in lib_states {
+            let cname = c_ident(&blk.name);
+            let ty = single_output(blk).unwrap().signal_type;
+            let u = lib_inputs(blk, &driver_map, &port_var)?;
+            let slots = lib_state_slots(blk, &op);
+            let next = op.emit_next(ty, &u, &slots, &format!("{cname}_out"), &format!("{cname}_tmp"));
+            for (slot, rhs) in slots.iter().zip(next) {
+                s.push_str(&format!("    {slot} = {rhs}; /* aaron:{} */\n", blk.id));
+            }
         }
     }
 

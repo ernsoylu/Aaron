@@ -20,6 +20,7 @@ pub mod codegen;
 pub mod harness;
 pub mod interpreter;
 pub mod ir;
+pub mod library;
 pub mod project;
 pub mod scheduler;
 pub mod schema;

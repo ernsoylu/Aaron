@@ -44,7 +44,7 @@ fn block(id: &str, kind: BlockKind, name: &str, ports: Vec<PortDescriptor>, para
 
 /// `y = op(x0, x1, …)`: one Inport per entry of `in_tys`, the op block, one Outport.
 fn op_model(fname: &str, kind: BlockKind, in_tys: &[ScalarType], out_ty: ScalarType, params: Value) -> Model {
-    let dft = kind != BlockKind::UnitDelay;
+    let dft = !matches!(kind, BlockKind::UnitDelay | BlockKind::Delay | BlockKind::DiscreteIntegrator);
     let mut blocks = Vec::new();
     let mut connections = Vec::new();
     let mut op_ports = Vec::new();
@@ -214,18 +214,19 @@ impl Plan {
         self.main_body.push_str(&format!("static void run_{}(void) {{\n{body}}}\n", model.name));
     }
 
-    /// Stateful (Unit Delay) function: one Step per input, in order.
-    fn stateful_cases(&mut self, model: &Model, inputs: &[SignalValue]) {
+    /// Stateful function: one Step per input tuple, in order.
+    fn stateful_cases(&mut self, model: &Model, inputs: &[Vec<SignalValue>]) {
         self.add_bundle(model);
         let graph = validate_model(model).unwrap();
         let f = &model.name;
         let mut body = format!("    {f}_State st; {f}_In in; {f}_Out out;\n    {f}_Init(&st);\n");
         let mut state = SimState::new();
-        for x in inputs {
-            let ins: BTreeMap<_, _> = [(graph.input_port_ids[0].clone(), *x)].into();
+        for args in inputs {
+            let ins: BTreeMap<_, _> = graph.input_port_ids.iter().cloned().zip(args.iter().copied()).collect();
             let want = tick_step(&mut state, &graph, &ins, &CalibrationSnapshot::empty()).unwrap();
-            writeln!(body, "    in.x0 = {}; {f}_Step(&st, &in, &out); {}(out.y);", c_arg(x), printer(graph.output_type)).unwrap();
-            self.expected.push((format!("{f} step x0={x:?}"), render(&want)));
+            let sets: String = args.iter().enumerate().map(|(i, x)| format!("in.x{i} = {}; ", c_arg(x))).collect();
+            writeln!(body, "    {sets}{f}_Step(&st, &in, &out); {}(out.y);", printer(graph.output_type)).unwrap();
+            self.expected.push((format!("{f} step {args:?}"), render(&want)));
         }
         self.main_body.push_str(&format!("static void run_{f}(void) {{\n{body}}}\n"));
     }
@@ -233,6 +234,163 @@ impl Plan {
 
 fn pairs(vals: &[SignalValue]) -> Vec<Vec<SignalValue>> {
     vals.iter().flat_map(|a| vals.iter().map(move |b| vec![*a, *b])).collect()
+}
+
+fn singles(vals: &[SignalValue]) -> Vec<Vec<SignalValue>> {
+    vals.iter().map(|v| vec![*v]).collect()
+}
+
+/// `num` as a value of type `ty` (floats exact, ints truncated by from_json rules).
+fn tv(ty: ScalarType, num: f64) -> SignalValue {
+    if ty.is_float() { SignalValue::from_json(&json!(num), &ty).unwrap() } else { SignalValue::from_i128_saturating(num as i128, ty) }
+}
+
+/// Every library block (crate::library) × every type it admits.
+fn library_cases(plan: &mut Plan) {
+    use ScalarType::*;
+    let b = SignalValue::Bool;
+    for ty in ScalarType::ALL {
+        let t = tag(ty);
+        let vals = edge_values(ty);
+        let signed = ty.is_float() || ty.int_range().is_some_and(|r| r.0 < 0);
+        let j = |v: SignalValue| to_json(&v);
+
+        // Any type.
+        for mode in ["change", "increase", "decrease"] {
+            let m = op_model(&format!("Det_{mode}_{t}"), BlockKind::Detect, &[ty], Bool, json!({ "mode": mode, "initial_value": j(vals[1]) }));
+            plan.stateful_cases(&m, &singles(&vals));
+        }
+        let m = op_model(&format!("Delay3_{t}"), BlockKind::Delay, &[ty], ty, json!({ "length": 3, "initial_value": j(vals[0]) }));
+        plan.stateful_cases(&m, &singles(&vals));
+        let m = op_model(&format!("Hold_{t}"), BlockKind::ConditionalHold, &[ty, Bool], ty, json!({ "initial_value": j(vals[1]) }));
+        let seq: Vec<_> = vals.iter().enumerate().map(|(i, v)| vec![*v, b(i % 3 == 0)]).collect();
+        plan.stateful_cases(&m, &seq);
+
+        if ty == Bool {
+            for op in ["and", "or", "xor", "nand", "nor", "xnor"] {
+                let m = op_model(&format!("Logic_{op}"), BlockKind::Logical, &[Bool, Bool], Bool, json!({ "op": op }));
+                plan.pure_cases(&m, &pairs(&vals));
+            }
+            continue;
+        }
+
+        // Numeric.
+        plan.pure_cases(&op_model(&format!("Mul_{t}"), BlockKind::Product, &[ty, ty], ty, json!({})), &pairs(&vals));
+        plan.pure_cases(&op_model(&format!("Div_{t}"), BlockKind::Divide, &[ty, ty], ty, json!({})), &pairs(&vals));
+        for op in ["min", "max"] {
+            plan.pure_cases(&op_model(&format!("MinMax_{op}_{t}"), BlockKind::MinMax, &[ty, ty], ty, json!({ "op": op })), &pairs(&vals));
+        }
+        let gains = if ty.is_float() { vec![0.5, -3.0] } else if signed { vec![3.0, -2.0] } else { vec![3.0] };
+        for (i, k) in gains.into_iter().enumerate() {
+            let m = op_model(&format!("Gain{i}_{t}"), BlockKind::Gain, &[ty], ty, json!({ "gain": j(tv(ty, k)) }));
+            plan.pure_cases(&m, &singles(&vals));
+        }
+        let (lo, hi) = (vals[0], vals[vals.len() - 1]);
+        let few = [vals[1], tv(ty, 0.0), tv(ty, 7.0)];
+        let mut triples = Vec::new();
+        for u in &vals { for l in &few { for h in &few { triples.push(vec![*u, *l, *h]); } } }
+        plan.pure_cases(&op_model(&format!("SatDyn_{t}"), BlockKind::SaturationDynamic, &[ty, ty, ty], ty, json!({})), &triples);
+        // Dead zone: interior bounds and the full type range (folded tests).
+        let zones = if ty.is_float() { vec![(-1.5, 2.5)] } else if signed { vec![(-3.0, 5.0)] } else { vec![(0.0, 5.0)] };
+        let mut zones: Vec<(SignalValue, SignalValue)> = zones.into_iter().map(|(a, c)| (tv(ty, a), tv(ty, c))).collect();
+        if ty.is_int() {
+            zones.push((if signed { lo } else { tv(ty, 0.0) }, hi));
+        }
+        for (i, (s0, e0)) in zones.into_iter().enumerate() {
+            let m = op_model(&format!("DZ{i}_{t}"), BlockKind::DeadZone, &[ty], ty, json!({ "start": j(s0), "end": j(e0) }));
+            plan.pure_cases(&m, &singles(&vals));
+        }
+        // Interval: interior and type-limit bounds × open/closed ends.
+        let finite: Vec<SignalValue> = vals.iter().copied().filter(|v| v.as_f64().is_finite()).collect();
+        let bounds = [(tv(ty, 1.0), tv(ty, 100.0)), (finite[0], finite[finite.len() - 1])];
+        for (bi, (l, h)) in bounds.into_iter().enumerate() {
+            for (lc, hc) in [(true, true), (false, false), (true, false)] {
+                let m = op_model(&format!("Intv{bi}{}{}_{t}", lc as u8, hc as u8), BlockKind::Interval, &[ty], Bool,
+                    json!({ "lower": j(l), "upper": j(h), "lower_closed": lc, "upper_closed": hc }));
+                plan.pure_cases(&m, &singles(&vals));
+            }
+        }
+        let m = op_model(&format!("Relay_{t}"), BlockKind::Relay, &[ty], ty, json!({
+            "on_point": j(tv(ty, 100.0)), "off_point": j(tv(ty, 2.0)), "on_value": j(finite[finite.len() - 1]), "off_value": j(finite[0]), "initial_on": true }));
+        let mut seq = singles(&vals);
+        seq.extend(singles(&vals).into_iter().rev());
+        plan.stateful_cases(&m, &seq);
+
+        if signed {
+            plan.pure_cases(&op_model(&format!("Neg_{t}"), BlockKind::UnaryMinus, &[ty], ty, json!({})), &singles(&vals));
+            plan.pure_cases(&op_model(&format!("Abs_{t}"), BlockKind::Abs, &[ty], ty, json!({})), &singles(&vals));
+            plan.pure_cases(&op_model(&format!("Sign_{t}"), BlockKind::Sign, &[ty], ty, json!({})), &singles(&vals));
+        }
+
+        if ty.is_int() {
+            for op in ["rem", "mod"] {
+                plan.pure_cases(&op_model(&format!("Mod_{op}_{t}"), BlockKind::Modulo, &[ty, ty], ty, json!({ "op": op })), &pairs(&vals));
+            }
+            for op in ["and", "or", "xor", "nand", "nor"] {
+                plan.pure_cases(&op_model(&format!("Bit_{op}_{t}"), BlockKind::Bitwise, &[ty, ty], ty, json!({ "op": op })), &pairs(&vals));
+            }
+            plan.pure_cases(&op_model(&format!("BitNot_{t}"), BlockKind::BitNot, &[ty], ty, json!({})), &singles(&vals));
+            let w = ty.size_bytes() * 8;
+            for n in [0, 1, w - 1] {
+                let m = op_model(&format!("Shr{n}_{t}"), BlockKind::Shift, &[ty], ty, json!({ "direction": "right", "count": n }));
+                plan.pure_cases(&m, &singles(&vals));
+                if !signed {
+                    let m = op_model(&format!("Shl{n}_{t}"), BlockKind::Shift, &[ty], ty, json!({ "direction": "left", "count": n }));
+                    plan.pure_cases(&m, &singles(&vals));
+                }
+            }
+            let steps: Vec<Vec<SignalValue>> = [(1, 0), (1, 0), (0, 0), (1, 0), (1, 0), (1, 0), (1, 1), (1, 0), (0, 1), (1, 0)]
+                .iter().map(|&(inc, rst)| vec![b(inc == 1), b(rst == 1)]).collect();
+            for (lim, mode) in [(3.0, "wrap"), (3.0, "saturate"), (0.0, "wrap")] {
+                let m = op_model(&format!("Cnt_{mode}{}_{t}", lim as u8), BlockKind::Counter, &[Bool, Bool], ty,
+                    json!({ "limit": j(tv(ty, lim)), "on_limit": mode, "initial_value": 0 }));
+                plan.stateful_cases(&m, &steps);
+            }
+            // Counter up to the type maximum (no overflow on +1).
+            let m = op_model(&format!("CntMax_{t}"), BlockKind::Counter, &[Bool, Bool], ty,
+                json!({ "limit": j(hi), "initial_value": j(SignalValue::from_i128_saturating(hi.as_i128().unwrap() - 2, ty)) }));
+            plan.stateful_cases(&m, &steps);
+        }
+
+        if ty.is_float() {
+            for op in ["floor", "ceil", "round", "fix"] {
+                plan.pure_cases(&op_model(&format!("Round_{op}_{t}"), BlockKind::Rounding, &[ty], ty, json!({ "op": op })), &singles(&vals));
+            }
+            let ramp: Vec<Vec<SignalValue>> = [0.0, 5.0, 5.0, -3.0, 2.25, 100.0, -100.0, 0.1, 0.1]
+                .iter().map(|&x| vec![tv(ty, x)]).chain(singles(&vals)).collect();
+            let m = op_model(&format!("Rate_{t}"), BlockKind::RateLimiter, &[ty], ty, json!({ "rising": 1.5, "falling": -0.5, "initial_value": 0.25 }));
+            plan.stateful_cases(&m, &ramp);
+            let m = op_model(&format!("Integ_{t}"), BlockKind::DiscreteIntegrator, &[ty], ty, json!({ "gain": 0.1, "lower": -2.0, "upper": 3.0, "initial_value": 0.5 }));
+            plan.stateful_cases(&m, &ramp);
+            let m = op_model(&format!("LowPass_{t}"), BlockKind::LowPass, &[ty], ty, json!({ "alpha": 0.3, "initial_value": 1.0 }));
+            plan.stateful_cases(&m, &ramp);
+            let m = op_model(&format!("Pid_{t}"), BlockKind::Pid, &[ty], ty, json!({ "kp": 1.2, "ki": 0.4, "kd": 0.05, "lower": -10.0, "upper": 10.0 }));
+            plan.stateful_cases(&m, &ramp);
+            let m = op_model(&format!("Lut_{t}"), BlockKind::Lookup1d, &[ty], ty,
+                json!({ "breakpoints": [-2.0, 0.0, 1.5, 10.0], "table": [4.0, -1.0, 0.25, 100.0] }));
+            let mut pts = singles(&vals);
+            pts.extend([-2.0, -1.0, 0.0, 0.75, 1.5, 3.0, 10.0, 11.0].iter().map(|&x| vec![tv(ty, x)]));
+            plan.pure_cases(&m, &pts);
+        }
+    }
+
+    // Compare: the three new operators.
+    for ty in ScalarType::ALL {
+        let vals = edge_values(ty);
+        for (name, op) in [("Lt", "<"), ("Gt", ">"), ("Eq", "==")] {
+            let m = op_model(&format!("Cmp{name}_{}", tag(ty)), BlockKind::Compare, &[ty, ty], Bool, json!({ "op": op }));
+            plan.pure_cases(&m, &pairs(&vals));
+        }
+    }
+
+    // Ground: y = x + ground.
+    for ty in [I8, U64, F32] {
+        let mut m = op_model(&format!("Gnd_{}", tag(ty)), BlockKind::Add, &[ty, ty], ty, json!({}));
+        let g = m.blocks.iter_mut().find(|b| b.id == "blk-in1").unwrap();
+        g.kind = BlockKind::Ground;
+        g.name = "zero".into();
+        plan.pure_cases(&m, &singles(&edge_values(ty)));
+    }
 }
 
 fn tag(ty: ScalarType) -> String {
@@ -295,8 +453,10 @@ fn every_type_and_op_matches_the_interpreter_in_c() {
         plan.pure_cases(&m, &[vec![SignalValue::Bool(true)], vec![SignalValue::Bool(false)]]);
         // Unit Delay: initial value then the previous input.
         let m = op_model(&format!("Dly_{t}"), BlockKind::UnitDelay, &[ty], ty, json!({ "initial_value": to_json(&a) }));
-        plan.stateful_cases(&m, &vals);
+        plan.stateful_cases(&m, &singles(&vals));
     }
+
+    library_cases(&mut plan);
 
     // ── Build one program and run it ──
     let dir = tempfile::tempdir().unwrap();

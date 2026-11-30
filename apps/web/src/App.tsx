@@ -95,7 +95,8 @@ import * as store from "./project/store";
 import { unzip, zip } from "./project/zip";
 
 import { nodeTypes, SetBlockTypeContext, type BlockNodeData } from "./editor/BlockNode";
-import { BLOCK_SPECS, P1_PALETTE_ORDER, getPortsForBlock, typeGroups } from "./editor/blockDefs";
+import { BLOCK_PARAMS, BLOCK_SPECS, P1_PALETTE_ORDER, coerceValue, defaultParams, fieldType, getPortsForBlock, typeGroups } from "./editor/blockDefs";
+import { BlockInspector } from "./editor/Inspector";
 import {
   validateConnection,
   validateDiagram,
@@ -306,6 +307,7 @@ export function AaronWorkbench(): ReactElement {
 
   // ── Project ───────────────────────────────────────────────────────────────
   const diagramRef = useRef<DiagramHandle | null>(null);
+  const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
   const [project, setProject] = useState<Project>(() => newProject("Untitled"));
   const projectRef = useRef(project);
   const [activePath, setActivePath] = useState<string | null>(project.proj.compiler.entry_model);
@@ -521,6 +523,13 @@ export function AaronWorkbench(): ReactElement {
       onShowPreview={showCPreview}
       compiler={<CompilerOptionsForm project={project} onChange={(patch) => commit(setCompiler(flushed(), patch))} />}
       generated={generated}
+      inspector={selectedBlock && (
+        <BlockInspector
+          key={`${selectedBlock.id}:${selectedBlock.name}:${JSON.stringify(selectedBlock.parameters)}:${selectedBlock.ports.map((p) => p.signal_type).join()}`}
+          block={selectedBlock}
+          onApply={(name, params) => diagramRef.current?.setBlockParams(selectedBlock.id, name, params) ?? false}
+        />
+      )}
     />
   );
 
@@ -706,6 +715,7 @@ export function AaronWorkbench(): ReactElement {
                     initialModel={parseModelFile(project.contents[activePath])}
                     onChange={handleDiagramChange}
                     onInteract={handleInteract}
+                    onSelect={setSelectedBlock}
                     simState={simState}
                   />
                 </ReactFlowProvider>
@@ -1006,9 +1016,20 @@ function Ribbon({
         style={{ width: 140, flexShrink: 0 }}
       />
       <div role="listbox" aria-orientation="horizontal" aria-label="Block palette" data-testid="block-palette" style={{ display: "flex", gap: 4 }}>
-        {filteredPalette.map((kind, idx) => (
-          <PaletteButton key={kind} kind={kind} disabled={!enabled} focused={idx === paletteFocusIdx && paletteSearch.length > 0} data-testid={`palette-btn-${kind}`} />
-        ))}
+        {filteredPalette.map((kind, idx) => {
+          const cat = BLOCK_SPECS[kind].category;
+          const first = idx === 0 || BLOCK_SPECS[filteredPalette[idx - 1]].category !== cat;
+          return (
+            <React.Fragment key={kind}>
+              {first && (
+                <Text size="xs" c="dimmed" fw={600} aria-hidden="true" style={{ whiteSpace: "nowrap", alignSelf: "center", marginLeft: idx ? 8 : 0 }}>
+                  {cat}
+                </Text>
+              )}
+              <PaletteButton kind={kind} disabled={!enabled} focused={idx === paletteFocusIdx && paletteSearch.length > 0} data-testid={`palette-btn-${kind}`} />
+            </React.Fragment>
+          );
+        })}
       </div>
     </Group>
   );
@@ -1023,17 +1044,20 @@ interface RightPanelContentProps {
   onShowPreview: () => void;
   compiler: ReactElement;
   generated: GenerateResult | null;
+  inspector: ReactElement | null;
 }
 
 function RightPanelContent({
-  interactCount, onInteract, onGenerate, onShowPreview, compiler, generated,
+  interactCount, onInteract, onGenerate, onShowPreview, compiler, generated, inspector,
 }: RightPanelContentProps): ReactElement {
   return (
     <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector and dictionary">
       <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>Inspector</Text>
-      <Text size="xs" c="dimmed" data-testid="inspector-hint">
-        Select a block on the canvas to inspect its properties.
-      </Text>
+      {inspector ?? (
+        <Text size="xs" c="dimmed" data-testid="inspector-hint">
+          Select a block on the canvas to inspect its properties.
+        </Text>
+      )}
       {compiler}
       <Button size="xs" data-testid="run-generate-btn" onClick={onGenerate} aria-label="Generate C source">Generate C</Button>
       {generated && (
@@ -1192,6 +1216,7 @@ interface DiagramSnapshot {
 interface DiagramHandle {
   path: string;
   snapshot(): DiagramSnapshot & { layout: ModelFile["layout"] };
+  setBlockParams(blockId: string, name: string, parameters: Record<string, unknown>): boolean;
 }
 
 type GenerateResult =
@@ -1273,6 +1298,7 @@ interface AaronEditorAPI {
   getConnectionError(): string | null;
   validateDiagramNow(): DiagnosticEntry[];
   setBlockType(blockId: string, group: number, type: ScalarType): boolean;
+  setBlockParams(blockId: string, name: string, parameters: Record<string, unknown>): boolean;
 }
 
 interface AaronWorkspaceAPI {
@@ -1295,10 +1321,12 @@ interface FlowEditorProps {
   /** Called after any change to nodes or edges (autosave). */
   onChange: () => void;
   onInteract: () => void;
+  /** The single selected block, or null (drives the property inspector). */
+  onSelect: (block: Block | null) => void;
   simState: SimState;
 }
 
-function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simState }: FlowEditorProps): ReactElement {
+function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSelect, simState }: FlowEditorProps): ReactElement {
   const { setViewport, getViewport } = useReactFlow();
 
   // ── Nodes/edges state + refs (always-current for API closures) ───────────
@@ -1316,13 +1344,16 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
         nodesRef.current.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])
       ),
     }),
+    setBlockParams: (blockId, name, parameters) => setBlockParams(blockId, name, parameters),
   };
   diagramRef.current = handle;
   useEffect(() => () => {
     if (diagramRef.current?.path === path) diagramRef.current = null;
-  }, [diagramRef, path]);
+    onSelect(null);
+  }, [diagramRef, path, onSelect]);
   useEffect(() => {
     onChange();
+    reportSelection();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes, edges]);
 
@@ -1449,7 +1480,7 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
       kind,
       name: BLOCK_SPECS[kind].label,
       ports,
-      parameters: overrideType ? { signal_type: overrideType } : {},
+      parameters: { ...defaultParams(kind, ports), ...(overrideType ? { signal_type: overrideType } : {}) },
     };
 
     const newNode: Node<BlockNodeData> = {
@@ -1533,8 +1564,13 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
     if (!node || !g || !g.allowed.includes(type)) return false;
     const block = node.data.block;
     const ports = block.ports.map((p) => (g.ports.includes(p.name) ? { ...p, signal_type: type } : p));
+    // Typed parameters follow their port's new type (bool ↔ number).
+    const parameters = { ...block.parameters };
+    for (const f of BLOCK_PARAMS[block.kind] ?? []) {
+      if (f.key in parameters) parameters[f.key] = coerceValue(parameters[f.key], fieldType(f, ports));
+    }
     const newNodes = curNodes.map((n) =>
-      n.id === blockId ? { ...n, data: { ...n.data, block: { ...block, ports } } } : n
+      n.id === blockId ? { ...n, data: { ...n.data, block: { ...block, ports, parameters } } } : n
     );
     const typeOf = new Map(
       nodesToBlocks(newNodes).flatMap((b) => b.ports.map((p) => [`${b.id}:${p.name}`, p.signal_type] as const))
@@ -1547,6 +1583,20 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
     applyNodes(newNodes);
     applyEdges(newEdges);
     runValidation(newNodes, newEdges);
+    onInteract();
+    return true;
+  }
+
+  // ── Edit a block's name and parameters (property inspector) ──────────────
+  function setBlockParams(blockId: string, name: string, parameters: Record<string, unknown>): boolean {
+    const curNodes = nodesRef.current;
+    const node = curNodes.find((n) => n.id === blockId);
+    if (!node || !name.trim()) return false;
+    const block = { ...node.data.block, name: name.trim(), parameters };
+    const newNodes = curNodes.map((n) => (n.id === blockId ? { ...n, data: { ...n.data, block } } : n));
+    pushHistory(newNodes, edgesRef.current);
+    applyNodes(newNodes);
+    runValidation(newNodes, edgesRef.current);
     onInteract();
     return true;
   }
@@ -1794,6 +1844,14 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
   // ── Expose selection tracking ─────────────────────────────────────────────
   function onSelectionChange({ nodes: selNodes }: { nodes: Node[] }) {
     selectedIdsRef.current = new Set(selNodes.map((n) => n.id));
+    reportSelection();
+  }
+
+  /** Tell the workbench which single block is selected (same object → no re-render). */
+  function reportSelection() {
+    const ids = selectedIdsRef.current;
+    const n = ids.size === 1 ? nodesRef.current.find((x) => ids.has(x.id)) : undefined;
+    onSelect(n ? n.data.block : null);
   }
 
   // ── Window test API ──────────────────────────────────────────────────────
@@ -1819,6 +1877,7 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, simS
       getConnectionError: () => connectionError,
       validateDiagramNow,
       setBlockType,
+      setBlockParams,
     };
 
     (window as unknown as { aaronEditor: AaronEditorAPI }).aaronEditor = editorApi;

@@ -15,7 +15,7 @@ use crate::ir::SignalValue;
 use crate::schema::types::{Model, ScalarType};
 
 /// `<stdint.h>` macro naming the minimum of a signed integer type.
-fn min_macro(ty: ScalarType) -> Option<&'static str> {
+pub fn min_macro(ty: ScalarType) -> Option<&'static str> {
     Some(match ty {
         ScalarType::I8 => "INT8_MIN",
         ScalarType::I16 => "INT16_MIN",
@@ -26,7 +26,7 @@ fn min_macro(ty: ScalarType) -> Option<&'static str> {
 }
 
 /// `<stdint.h>` macro naming the maximum of an integer type.
-fn max_macro(ty: ScalarType) -> Option<&'static str> {
+pub fn max_macro(ty: ScalarType) -> Option<&'static str> {
     Some(match ty {
         ScalarType::I8 => "INT8_MAX",
         ScalarType::U8 => "UINT8_MAX",
