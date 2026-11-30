@@ -19,7 +19,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
-import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
+import { openCodeTab, openSimulation, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -136,7 +136,7 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
   // ── 4. Panels have ARIA roles and labels ──────────────────────────────────
 
   test(
-    "F15: left, center, right and bottom panels have ARIA role=region and aria-label (ARN-WORK-001.05)",
+    "F15: left, center and right panels have ARIA role=region and aria-label (ARN-WORK-001.05)",
     async ({ page }) => {
       await loadWorkbench(page);
 
@@ -144,7 +144,6 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
         ["left-panel", "project"],
         ["center-area", "diagram"],
         ["right-panel", "inspector"],
-        ["bottom-panel", "simulation"],
       ];
 
       for (const [testId, labelFragment] of panelTests) {
@@ -163,7 +162,7 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
         ).toBe(true);
       }
 
-      console.log(`  [evidence:a11y] panels_with_aria_roles: 4`);
+      console.log(`  [evidence:a11y] panels_with_aria_roles: 3`);
     }
   );
 
@@ -343,6 +342,7 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
 
       const blockId = await insertBlockViaAPI(page, "unit_delay");
       await page.waitForSelector(`[data-block-id="${blockId}"]`, { timeout: 5_000 });
+      await openSimulation(page); // simulation controls live in the test screen
 
       // Collect evidence
       const evidence = await page.evaluate((bid) => {

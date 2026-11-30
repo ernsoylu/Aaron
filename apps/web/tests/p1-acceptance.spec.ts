@@ -35,7 +35,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
-import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
+import { openCodeTab, openSimulation, showPaletteItem } from "./ribbon-helpers";
 
 // ============================================================================
 // Shared result-loading helpers (re-use the per-task test-app pages)
@@ -419,7 +419,8 @@ test.describe("F04 — UI feasibility (ARN-UI-001, ARN-WASM-002.05)", () => {
     await expect(page.getByTestId("left-panel")).toBeVisible();
     await expect(page.getByTestId("center-area")).toBeVisible();
     await expect(page.getByTestId("right-panel")).toBeVisible();
-    await expect(page.getByTestId("bottom-panel")).toBeVisible();
+    // The modeling screen has no bottom panel; simulation lives in the test screen.
+    await expect(page.getByTestId("bottom-panel")).toHaveCount(0);
     await expect(page.locator(".react-flow")).toBeVisible();
 
     expect(
@@ -470,20 +471,21 @@ test.describe("F04 — UI feasibility (ARN-UI-001, ARN-WASM-002.05)", () => {
     page,
   }) => {
     await loadUI(page);
+    await openSimulation(page);
     const before = await page.getByTestId("sim-tick-label").textContent();
-    expect(before).toContain("0");
+    expect(before).toContain("Tick: 0 /");
     await page.getByTestId("sim-step-btn").click();
-    const after = await page.getByTestId("sim-tick-label").textContent();
-    expect(after).toContain("1");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 1 /");
   });
 
   test("F04: Reset returns tick to 0 (ARN-SIM-001.03)", async ({ page }) => {
     await loadUI(page);
+    await openSimulation(page);
     await page.getByTestId("sim-step-btn").click();
     await page.getByTestId("sim-step-btn").click();
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 2 /");
     await page.getByTestId("sim-reset-btn").click();
-    const t = await page.getByTestId("sim-tick-label").textContent();
-    expect(t).toContain("0");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 0 /");
   });
 
   test("F04: ≥100 UI interactions recorded with p95 latency (ARN-WASM-002.05)", async ({
@@ -926,19 +928,21 @@ test.describe("F11 — clock-and-state (ARN-SCHED-001, ARN-SIM-001)", () => {
     page,
   }) => {
     await loadUI(page);
+    await openSimulation(page);
     const before = await page.getByTestId("sim-tick-label").textContent();
-    expect(before).toContain("0");
+    expect(before).toContain("Tick: 0 /");
     await page.getByTestId("sim-step-btn").click();
-    const after = await page.getByTestId("sim-tick-label").textContent();
-    expect(after).toContain("1");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 1 /");
   });
 
   test("F11: Reset returns tick to 0 (ARN-SIM-001.03)", async ({ page }) => {
     await loadUI(page);
+    await openSimulation(page);
     await page.getByTestId("sim-step-btn").click();
     await page.getByTestId("sim-step-btn").click();
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 2 /");
     await page.getByTestId("sim-reset-btn").click();
-    expect(await page.getByTestId("sim-tick-label").textContent()).toContain("0");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 0 /");
   });
 
   test("F11: simulation controls render (Step, Run, Pause, Reset)", async ({
@@ -946,6 +950,7 @@ test.describe("F11 — clock-and-state (ARN-SCHED-001, ARN-SIM-001)", () => {
     browserName,
   }) => {
     await loadUI(page);
+    await openSimulation(page);
     await expect(page.getByTestId("sim-step-btn")).toBeVisible();
     await expect(page.getByTestId("sim-run-btn")).toBeVisible();
     await expect(page.getByTestId("sim-pause-btn")).toBeVisible();
@@ -1070,7 +1075,6 @@ test.describe("F15 — workspace-accessibility (ARN-WORK-001, ARN-WORK-002)", ()
       ["left-panel", "project"],
       ["center-area", "diagram"],
       ["right-panel", "inspector"],
-      ["bottom-panel", "simulation"],
     ];
     for (const [testId, fragment] of panels) {
       const el = page.getByTestId(testId);

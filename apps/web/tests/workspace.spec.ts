@@ -18,7 +18,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
-import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
+import { openCodeTab, openSimulation, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -75,10 +75,9 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
       "right panel (inspector) must be visible"
     ).toBeVisible();
 
-    await expect(
-      page.getByTestId("bottom-panel"),
-      "bottom panel (scope/diagnostics/sim) must be visible"
-    ).toBeVisible();
+    // The modeling screen is clean at the bottom: simulation lives in the test screen.
+    await expect(page.getByTestId("bottom-panel")).toHaveCount(0);
+    await expect(page.getByTestId("diagnostics-panel"), "diagnostics live in Properties").toBeVisible();
   });
 
   // ── 2. Tab switching ──────────────────────────────────────────────────────
@@ -127,14 +126,15 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
 
   // ── 4. Bottom-panel tabs ──────────────────────────────────────────────────
 
-  test("bottom panel has Scope, Diagnostics and Test Manager tabs (ARN-WORK-001)", async ({
+  test("test screen has a simulation panel with Scope and Results tabs (ARN-WORK-001)", async ({
     page,
   }) => {
     await loadWorkbench(page);
+    await openSimulation(page);
 
-    await expect(page.getByTestId("bottom-tab-scope")).toBeVisible();
-    await expect(page.getByTestId("bottom-tab-diagnostics")).toBeVisible();
-    await expect(page.getByTestId("bottom-tab-test-manager")).toBeVisible();
+    await expect(page.getByTestId("sim-panel")).toHaveAttribute("aria-label", /simulation/i);
+    await expect(page.getByTestId("sim-tab-scope")).toBeVisible();
+    await expect(page.getByTestId("sim-tab-results")).toBeVisible();
   });
 
   // ── 5. Simulation controls render ─────────────────────────────────────────
@@ -143,6 +143,7 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     page,
   }) => {
     await loadWorkbench(page);
+    await openSimulation(page);
 
     await expect(page.getByTestId("sim-step-btn")).toBeVisible();
     await expect(page.getByTestId("sim-run-btn")).toBeVisible();
@@ -156,28 +157,25 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     page,
   }) => {
     await loadWorkbench(page);
-
-    // Read initial tick (should be 0)
-    const tickBefore = await page.getByTestId("sim-tick-label").textContent();
-    expect(tickBefore).toContain("0");
-
+    await openSimulation(page);
+    const before = await page.getByTestId("sim-tick-label").textContent();
+    expect(before).toContain("Tick: 0 /");
     await page.getByTestId("sim-step-btn").click();
-    const tickAfter = await page.getByTestId("sim-tick-label").textContent();
-    expect(tickAfter).toContain("1");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 1 /");
+    // The step simulated the model: the scope shows the output at tick 0.
+    await expect(page.getByTestId("scope-value-Outport")).toHaveText("0");
   });
 
   // ── 7. Tick resets to 0 on Reset ─────────────────────────────────────────
 
   test("Reset returns tick to 0 (ARN-SIM-001.03)", async ({ page }) => {
     await loadWorkbench(page);
-
+    await openSimulation(page);
     await page.getByTestId("sim-step-btn").click();
     await page.getByTestId("sim-step-btn").click();
-    // Tick should now be 2
-
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 2 /");
     await page.getByTestId("sim-reset-btn").click();
-    const tickAfterReset = await page.getByTestId("sim-tick-label").textContent();
-    expect(tickAfterReset).toContain("0");
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 0 /");
   });
 
   // ── 8. Scope panel renders ─────────────────────────────────────────────────
@@ -186,10 +184,16 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     page,
   }) => {
     await loadWorkbench(page);
+    await openSimulation(page);
 
-    await page.getByTestId("bottom-tab-scope").click();
+    await page.getByTestId("sim-tab-scope").click();
     await expect(page.getByTestId("scope-panel")).toBeVisible();
     await expect(page.getByTestId("scope-no-probes")).toBeVisible();
+    // Run draws every signal to the end of the case.
+    await page.getByTestId("sim-run-btn").click();
+    await expect(page.getByTestId("sim-tick-label")).toContainText("Tick: 20 / 20");
+    await expect(page.getByTestId("scope-lane-Inport")).toBeVisible();
+    await expect(page.getByTestId("scope-lane-Outport")).toBeVisible();
   });
 
   // ── 9. Diagnostics panel renders with clickable entries ───────────────────
@@ -220,9 +224,8 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     );
     await page.waitForTimeout(200); // let validation diagnostics settle
 
-    // Switch to diagnostics tab
-    await page.getByTestId("bottom-tab-diagnostics").click();
-    await expect(page.getByTestId("diagnostics-panel")).toBeVisible();
+    // Diagnostics are listed in the Properties panel.
+    await expect(page.getByTestId("right-panel").getByTestId("diagnostics-panel")).toBeVisible();
 
     // Allow DOM to update
     await page.waitForTimeout(200);

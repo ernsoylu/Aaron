@@ -13,7 +13,7 @@
  */
 
 import React, { useEffect, useMemo, useState, type ReactElement } from "react";
-import { ActionIcon, Badge, Button, Group, NativeSelect, ScrollArea, Stack, Table, Text, TextInput, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Group, NativeSelect, ScrollArea, Stack, Table, Tabs, Text, TextInput, Tooltip } from "@mantine/core";
 import type { ScalarType } from "../schema/types";
 import { parseModelFile, type Project } from "../project/project";
 import {
@@ -118,6 +118,16 @@ interface Props {
   focusCase: string | null;
   /** Requirement IDs linked to each case (read-only). */
   linkedReqs: Record<string, string[]>;
+  /** Results of every suite this session (Results tab). */
+  allResults: Record<string, Record<string, CaseResult>>;
+  onOpenCase(test: string, caseId: string): void;
+}
+
+/** Per-tick traces of one simulated case (inputs as stimulated, output as computed). */
+interface Trace {
+  inputs: { name: string; values: SignalJson[] }[];
+  output: { name: string; values: SignalJson[] };
+  expected: SignalJson[] | null;
 }
 
 const MAX_TICKS = 10_000;
@@ -229,6 +239,8 @@ export function TestHarnessEditor(p: Props): ReactElement {
     setBusy(false);
     if (!r.ok) { setMessage({ ok: false, text: r.error }); return; }
     p.onResults(Object.fromEntries(r.cases.map((x) => [x.case_id, x])));
+    setSimTab("results");
+    setSimOpen(true);
     const failed = r.cases.filter((x) => x.verdict === "fail" || x.verdict === "error").length;
     setMessage({ ok: failed === 0, text: `Ran ${r.cases.length} case(s): ${r.cases.filter((x) => x.verdict === "pass").length} passed, ${failed} failed` });
   }
@@ -261,6 +273,54 @@ export function TestHarnessEditor(p: Props): ReactElement {
   const result = c ? p.results[c.id] : undefined;
   const failTicks = useMemo(() => new Set(result?.mismatches.map((m) => m.tick) ?? []), [result]);
   const exp = c ? expectedOf(c, n) : [];
+  // ── Simulation: step/run the selected case on the model, tick by tick ──────
+  const [trace, setTrace] = useState<Trace | null>(null);
+  const [simTick, setSimTick] = useState(0);
+  const [running, setRunning] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [simTab, setSimTab] = useState<string | null>("scope");
+  const [simOpen, setSimOpen] = useState(true);
+  // Any edit to the case or the model makes the trace stale.
+  const traceKey = `${sel}:${JSON.stringify(c ?? null)}:${modelText ?? ""}`;
+  useEffect(() => { setTrace(null); setSimTick(0); setRunning(false); setSimError(null); }, [traceKey]);
+
+  /** Simulate the selected case once; later steps only reveal more ticks. */
+  async function ensureTrace(): Promise<Trace | null> {
+    if (trace) return trace;
+    if (!c || !modelPath || !iface) return null;
+    const m = engineModel(p.latest(), modelPath);
+    const compiled = compile(c);
+    if (!m || !("case" in compiled)) { setSimError("error" in compiled ? compiled.error : "model is not readable"); return null; }
+    const r = await simulate(m, compiled.case, { ...calibration(), ...(doc.initial_calibration ?? {}) });
+    if (!r.ok) { setSimError(r.error); return null; }
+    const ticks = compiled.case.tick_count;
+    const t: Trace = {
+      inputs: iface.inputs.map((i) => ({ name: i.name, values: dense(compiled.case.stimuli[i.port_id], ticks).map(toSignal) })),
+      output: { name: iface.output.name, values: r.outputs },
+      expected: compiled.case.expectations?.[iface.output.signal_id] ? dense(compiled.case.expectations[iface.output.signal_id], ticks).map((x) => (x === "" ? "" : toSignal(x))) : null,
+    };
+    setTrace(t);
+    setSimError(null);
+    return t;
+  }
+  async function simStep() {
+    setRunning(false);
+    if (await ensureTrace()) setSimTick((k) => Math.min(k + 1, n));
+  }
+  async function simRun() {
+    if (!(await ensureTrace())) return;
+    if (simTick >= n) setSimTick(0);
+    setRunning(true);
+  }
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => setSimTick((k) => Math.min(k + 1, n)), SIM_TICK_MS);
+    return () => window.clearInterval(id);
+  }, [running, n]);
+  useEffect(() => { if (running && simTick >= n) setRunning(false); }, [running, simTick, n]);
+  const simReset = () => { setRunning(false); setSimTick(0); };
+  const canSim = !!(c && iface);
+
   const verdictColor = (v?: string) => (v === "pass" ? "green" : v === "fail" || v === "error" ? "red" : "gray");
 
   return (
@@ -432,7 +492,12 @@ export function TestHarnessEditor(p: Props): ReactElement {
                       {Array.from({ length: n }, (_, t) => {
                         const bad = failTicks.has(t);
                         return (
-                          <Table.Tr key={t} style={bad ? { background: "#fff5f5" } : undefined} data-testid={`th-row-${t}`}>
+                          <Table.Tr
+                            key={t}
+                            style={bad ? { background: "#fff5f5" } : t === simTick - 1 ? { background: "#e7f5ff" } : undefined}
+                            data-testid={`th-row-${t}`}
+                            data-current={t === simTick - 1 || undefined}
+                          >
                             <Table.Td>{t}</Table.Td>
                             {iface.inputs.map((inp, k) => {
                               const g = genOf(c, inp.port_id, inp.type);
@@ -475,7 +540,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
                                 style={{ ...CELL, borderColor: bad ? "#fa5252" : "#dee2e6" }}
                               />
                             </Table.Td>
-                            <Table.Td data-testid={`th-act-${t}`}>{result ? showValue(result.actual[t]) : ""}</Table.Td>
+                            <Table.Td data-testid={`th-act-${t}`}>{result ? showValue(result.actual[t]) : trace && t < simTick ? showValue(trace.output.values[t]) : ""}</Table.Td>
                             <Table.Td>
                               {result && exp[t]?.trim() ? (
                                 <Tooltip label={bad ? "expected ≠ actual" : "matches"}>
@@ -494,8 +559,167 @@ export function TestHarnessEditor(p: Props): ReactElement {
           </Stack>
         )}
       </Group>
+
+      {/* ── Simulation: controls, scope and results ─────────────────── */}
+      <div
+        style={{ borderTop: "1px solid #dee2e6", height: simOpen ? 240 : 34, flexShrink: 0, display: "flex", flexDirection: "column" }}
+        data-testid="sim-panel"
+        role="region"
+        aria-label="Simulation — controls, scope and test results"
+      >
+        <Group
+          gap={8}
+          px={4}
+          py={4}
+          wrap="nowrap"
+          data-testid="sim-controls"
+          role="toolbar"
+          aria-label="Simulation controls"
+          data-tick={simTick}
+          data-running={running}
+          data-paused={!running && simTick > 0 && simTick < n}
+        >
+          <Text size="xs" fw={700} id="sim-panel-first-focusable" tabIndex={-1}>Simulation</Text>
+          <Tooltip label="Advance the selected case one tick">
+            <Button size="xs" variant="light" data-testid="sim-step-btn" aria-label="Step simulation one tick" onClick={() => void simStep()} disabled={!canSim || simTick >= n}>Step</Button>
+          </Tooltip>
+          <Tooltip label="Run the selected case to the end">
+            <Button size="xs" variant="light" color="green" data-testid="sim-run-btn" aria-label="Run simulation" onClick={() => void simRun()} disabled={!canSim || running}>Run</Button>
+          </Tooltip>
+          <Button size="xs" variant="light" color="yellow" data-testid="sim-pause-btn" aria-label="Pause simulation" onClick={() => setRunning(false)} disabled={!running}>Pause</Button>
+          <Button size="xs" variant="light" color="red" data-testid="sim-reset-btn" aria-label="Reset simulation to tick 0" onClick={simReset} disabled={!canSim}>Reset</Button>
+          <Text size="xs" c="dimmed" data-testid="sim-tick-label" aria-label={`Simulation tick: ${simTick}`}>
+            Tick: {simTick} / {n}{running ? " ▶" : ""}
+          </Text>
+          {!canSim && <Text size="xs" c="dimmed">Choose the model under test and a case to simulate.</Text>}
+          {simError && <Text size="xs" c="red" data-testid="sim-error" lineClamp={1} title={simError}>{simError}</Text>}
+          <ActionIcon size="sm" variant="subtle" color="gray" ml="auto" onClick={() => setSimOpen((o) => !o)} aria-label={simOpen ? "Collapse simulation panel" : "Expand simulation panel"} data-testid="sim-collapse">
+            {simOpen ? "﹀" : "︿"}
+          </ActionIcon>
+        </Group>
+        {simOpen && (
+          <Tabs value={simTab} onChange={setSimTab} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+            <Tabs.List>
+              <Tabs.Tab value="scope" data-testid="sim-tab-scope">Scope</Tabs.Tab>
+              <Tabs.Tab value="results" data-testid="sim-tab-results">Results</Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value="scope" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 6 }}>
+              <Scope trace={trace} tick={simTick} ticks={n} />
+            </Tabs.Panel>
+            <Tabs.Panel value="results" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 6 }}>
+              <TestManagerResults results={p.allResults} onOpen={p.onOpenCase} />
+            </Tabs.Panel>
+          </Tabs>
+        )}
+      </div>
     </Stack>
   );
 }
+
+const SIM_TICK_MS = 120;
+
+const toSignal = (x: string): SignalJson => (x === "true" ? true : x === "false" ? false : Number(x));
+const num = (v: SignalJson | undefined) => (typeof v === "boolean" ? Number(v) : typeof v === "number" ? v : NaN);
+
+const LANE_H = 44;
+const SCOPE_COLORS = ["#1c7ed6", "#2f9e44", "#e8590c", "#ae3ec9", "#0c8599"];
+
+/**
+ * Scope: one lane per signal (inputs, then output with the expected values
+ * dashed), drawn as zero-order-hold steps up to the current tick.
+ */
+function Scope({ trace, tick, ticks }: { trace: Trace | null; tick: number; ticks: number }): ReactElement {
+  if (!trace || tick === 0)
+    return (
+      <div data-testid="scope-panel" role="region" aria-label="Scope waveform display">
+        <Text size="xs" c="dimmed" data-testid="scope-no-probes">
+          Press Step or Run to simulate the selected case; inputs and output are plotted here tick by tick.
+        </Text>
+      </div>
+    );
+  const lanes = [
+    ...trace.inputs.map((x, i) => ({ ...x, color: SCOPE_COLORS[i % SCOPE_COLORS.length], expected: null as SignalJson[] | null })),
+    { ...trace.output, color: "#c92a2a", expected: trace.expected },
+  ];
+  const W = 1000;
+  const x = (t: number) => (t / Math.max(1, ticks)) * W;
+  const path = (vals: SignalJson[], lo: number, hi: number, y0: number) => {
+    const y = (v: number) => y0 + LANE_H - 6 - ((v - lo) / (hi - lo || 1)) * (LANE_H - 12);
+    let d = "";
+    for (let t = 0; t < Math.min(tick, vals.length); t++) {
+      const v = num(vals[t]);
+      if (Number.isNaN(v)) continue;
+      d += `${d ? "L" : "M"}${x(t)},${y(v)} L${x(t + 1)},${y(v)} `;
+    }
+    return d;
+  };
+  return (
+    <div data-testid="scope-panel" role="region" aria-label="Scope waveform display" style={{ display: "flex", gap: 6 }}>
+      <div style={{ width: 110, flexShrink: 0 }}>
+        {lanes.map((l) => (
+          <div key={l.name} style={{ height: LANE_H, fontSize: 11, display: "flex", flexDirection: "column", justifyContent: "center" }} data-testid={`scope-lane-${l.name}`}>
+            <span style={{ color: l.color, fontWeight: 700 }}>{l.name}</span>
+            <span style={{ color: "#495057" }} data-testid={`scope-value-${l.name}`}>{showValue(l.values[tick - 1])}</span>
+          </div>
+        ))}
+      </div>
+      <svg viewBox={`0 0 ${W} ${lanes.length * LANE_H}`} preserveAspectRatio="none" style={{ flex: 1, height: lanes.length * LANE_H }} aria-hidden="true">
+        {lanes.map((l, i) => {
+          const all = [...l.values, ...(l.expected ?? [])].map(num).filter((v) => !Number.isNaN(v));
+          const lo = Math.min(...all), hi = Math.max(...all);
+          const y0 = i * LANE_H;
+          return (
+            <g key={l.name}>
+              <rect x={0} y={y0 + 2} width={W} height={LANE_H - 4} fill="#f8f9fa" />
+              {l.expected && <path d={path(l.expected, lo, hi, y0)} stroke="#868e96" strokeDasharray="6 4" fill="none" vectorEffect="non-scaling-stroke" />}
+              <path d={path(l.values, lo, hi, y0)} stroke={l.color} strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />
+            </g>
+          );
+        })}
+        <line x1={x(tick)} x2={x(tick)} y1={0} y2={lanes.length * LANE_H} stroke="#adb5bd" vectorEffect="non-scaling-stroke" />
+      </svg>
+    </div>
+  );
+}
+
+/** Test Manager results: last MIL verdict of every case run this session. */
+function TestManagerResults({ results, onOpen }: {
+  results: Record<string, Record<string, CaseResult>>;
+  onOpen(path: string, caseId: string): void;
+}): ReactElement {
+  const rows = Object.entries(results).flatMap(([path, cases]) => Object.values(cases).map((c) => ({ path, c })));
+  if (rows.length === 0)
+    return (
+      <Text size="xs" c="dimmed" data-testid="test-manager-empty">
+        No results yet. Press Run all to run every case on the model (MIL, in the browser). SIL runs the compiled C from the CLI:
+        <code> aaron test &lt;cli-project.json&gt; --backend native</code>
+      </Text>
+    );
+  const pass = rows.filter((r) => r.c.verdict === "pass").length;
+  return (
+    <Stack gap={4} data-testid="test-manager-results">
+      <Group gap="xs">
+        <Badge color={pass === rows.length ? "green" : "red"}>{pass}/{rows.length} passed</Badge>
+      </Group>
+      <Table fz="xs" withTableBorder verticalSpacing={2} highlightOnHover>
+        <Table.Thead>
+          <Table.Tr><Table.Th>Suite</Table.Th><Table.Th>Case</Table.Th><Table.Th>Verdict</Table.Th><Table.Th>First failing tick</Table.Th><Table.Th>Assessed</Table.Th></Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {rows.map(({ path, c }) => (
+            <Table.Tr key={path + c.case_id} style={{ cursor: "pointer" }} onClick={() => onOpen(path, c.case_id)} data-testid={`tm-row-${c.case_id}`}>
+              <Table.Td>{path.split("/").pop()}</Table.Td>
+              <Table.Td>{c.case_id}</Table.Td>
+              <Table.Td><Badge size="xs" color={c.verdict === "pass" ? "green" : c.verdict === "unassessed" ? "gray" : "red"}>{c.verdict}</Badge></Table.Td>
+              <Table.Td>{c.first_failing_tick ?? "—"}</Table.Td>
+              <Table.Td>{c.assessed}</Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Stack>
+  );
+}
+
 
 const CELL: React.CSSProperties = { width: 80, fontSize: 11, padding: "1px 4px", border: "1px solid #dee2e6", borderRadius: 3 };

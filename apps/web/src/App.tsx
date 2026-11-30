@@ -58,6 +58,7 @@ import {
   Button,
   Group,
   NativeSelect,
+  SegmentedControl,
   Stack,
   Table,
   Tabs,
@@ -219,17 +220,9 @@ function modelToFlow(mf: ModelFile | null): { nodes: Node<BlockNodeData>[]; edge
   return { nodes, edges, maxId };
 }
 
-// ─── Simulation state ────────────────────────────────────────────────────────
-
-interface SimState {
-  tick: number;
-  running: boolean;
-  paused: boolean;
-}
-
 // ─── Compact-mode panel keys ─────────────────────────────────────────────────
 
-type PanelKey = "left" | "center" | "right" | "bottom";
+type PanelKey = "left" | "center" | "right";
 
 // ─── Docks (react-dock) ──────────────────────────────────────────────────────
 
@@ -242,8 +235,9 @@ type Docks = Record<DockKey, DockState>;
 const DEFAULT_DOCKS: Docks = {
   left: { size: 0.2, visible: true },
   right: { size: 0.22, visible: true },
-  bottom: { size: 0.3, visible: true },
 };
+/** Width of the rail a collapsed side panel leaves (click it to expand). */
+const RAIL = 26;
 const DOCK_MS = 150;
 
 function loadDocks(): Docks {
@@ -252,7 +246,6 @@ function loadDocks(): Docks {
   return {
     left: { size: s.leftDockSize ?? DEFAULT_DOCKS.left.size, visible: v.left ?? true },
     right: { size: s.rightDockSize ?? DEFAULT_DOCKS.right.size, visible: v.right ?? true },
-    bottom: { size: s.bottomDockSize ?? DEFAULT_DOCKS.bottom.size, visible: v.bottom ?? true },
   };
 }
 
@@ -260,8 +253,7 @@ function persistDocks(d: Docks): void {
   persistLayout({
     leftDockSize: d.left.size,
     rightDockSize: d.right.size,
-    bottomDockSize: d.bottom.size,
-    visible: { left: d.left.visible, right: d.right.visible, bottom: d.bottom.visible },
+    visible: { left: d.left.visible, right: d.right.visible },
   });
 }
 
@@ -312,9 +304,7 @@ export function AaronWorkbench(): ReactElement {
   }, []);
   const resizeDock = useCallback((k: DockKey, size: number) => {
     resizedAt.current = Date.now();
-    // react-dock measures a bottom dock against the window; ours lives in the body below the top bar.
-    const s = k === "bottom" ? (size * window.innerHeight) / Math.max(1, window.innerHeight - TOP_BAR_HEIGHT) : size;
-    updateDocks((d) => ({ ...d, [k]: { ...d[k], size: Math.min(0.8, Math.max(0.08, s)) } }));
+    updateDocks((d) => ({ ...d, [k]: { ...d[k], size: Math.min(0.8, Math.max(0.08, size)) } }));
   }, [updateDocks]);
   const toggleDock = useCallback(
     (k: DockKey) => updateDocks((d) => ({ ...d, [k]: { ...d[k], visible: !d[k].visible } })),
@@ -329,8 +319,6 @@ export function AaronWorkbench(): ReactElement {
   // Compact-mode active panel
   const [compactPanel, setCompactPanel] = useState<PanelKey>("center");
 
-  // ── Bottom panel tab ─────────────────────────────────────────────────────
-  const [bottomTab, setBottomTab] = useState<string | null>("diagnostics");
   // MIL test results this session: test file → case id → result.
   const [testResults, setTestResults] = useState<Record<string, Record<string, CaseResult>>>({});
   const [focusCase, setFocusCase] = useState<{ path: string; id: string } | null>(null);
@@ -338,20 +326,18 @@ export function AaronWorkbench(): ReactElement {
   // ── Ribbon tab ───────────────────────────────────────────────────────────
   const [ribbonTab, setRibbonTab] = useState("modeling");
 
-  // ── Simulation state ─────────────────────────────────────────────────────
-  const [simState, setSimState] = useState<SimState>({
-    tick: 0,
-    running: false,
-    paused: false,
-  });
+  // ── Canvas view (zoom level of the active model, pan/select drag, minimap) ─
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [panMode, setPanMode] = useState<"pan" | "select">("pan");
+  const [minimap, setMinimap] = useState(true);
 
-  // ── Keyboard: panel focus (Alt+1–4) and dock toggles (Ctrl+Alt+1–3) ───────
+  // ── Keyboard: panel focus (Alt+1–4) and side panel toggles (Ctrl+Alt+1/2) ─
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (!e.altKey) return;
       const digit = e.code.startsWith("Digit") ? e.code.slice(5) : e.key;
       if (e.ctrlKey || e.metaKey) {
-        const k = ({ "1": "left", "2": "right", "3": "bottom" } as Record<string, DockKey>)[digit];
+        const k = ({ "1": "left", "2": "right" } as Record<string, DockKey>)[digit];
         if (k && !isCompact) {
           e.preventDefault();
           toggleDock(k);
@@ -362,7 +348,7 @@ export function AaronWorkbench(): ReactElement {
         "1": ["left", "left-panel-first-focusable"],
         "2": ["center", "diagram-canvas"],
         "3": ["right", "inspector-panel-first-focusable"],
-        "4": ["bottom", "bottom-panel-first-focusable"],
+        "4": ["center", "sim-panel-first-focusable"], // test screen simulation
       };
       const target = focus[digit];
       if (!target) return;
@@ -654,11 +640,6 @@ export function AaronWorkbench(): ReactElement {
     new Set(projectRequirements(project).flatMap(({ req }) => (req.links ?? []).flatMap((l) => (l.type === "implements" && l.model === model ? [l.block] : []))));
   const activeEditor = () => (activePath ? editorsRef.current.get(activePath) : undefined);
 
-  // The contextual Block tab opens on selection and closes with it.
-  useEffect(() => {
-    setRibbonTab((t) => (shownBlock ? (t === "modeling" ? "block" : t) : t === "block" ? "modeling" : t));
-  }, [shownBlock !== null]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const codeTab = (
     <>
       <CompilerOptionsForm project={project} onChange={(patch) => commit(setCompiler(flushed(), patch))} />
@@ -685,12 +666,36 @@ export function AaronWorkbench(): ReactElement {
     </>
   );
 
+  const canvasOp = (op: CanvasOp) => activeEditor()?.canvas(op);
+  const canvasTools = (
+    <Group gap={4} wrap="nowrap" data-testid="canvas-controls">
+      <Tooltip label="Zoom out"><Button size="compact-xs" variant="default" disabled={!modelShown} onClick={() => canvasOp("out")} aria-label="Zoom out" data-testid="canvas-zoom-out">−</Button></Tooltip>
+      <Text size="xs" w={40} ta="center" data-testid="canvas-zoom-level" aria-label="Zoom level">
+        {modelShown && zoom !== null ? `${Math.round(zoom * 100)}%` : "—"}
+      </Text>
+      <Tooltip label="Zoom in"><Button size="compact-xs" variant="default" disabled={!modelShown} onClick={() => canvasOp("in")} aria-label="Zoom in" data-testid="canvas-zoom-in">+</Button></Tooltip>
+      <Button size="compact-xs" variant="default" disabled={!modelShown} onClick={() => canvasOp("reset")} data-testid="canvas-zoom-reset">100%</Button>
+      <Button size="compact-xs" variant="default" disabled={!modelShown} onClick={() => canvasOp("fit")} data-testid="canvas-fit">Fit view</Button>
+      <SegmentedControl
+        size="xs"
+        value={panMode}
+        onChange={(v) => setPanMode(v as "pan" | "select")}
+        data={[{ value: "pan", label: "✋ Pan" }, { value: "select", label: "⬚ Select" }]}
+        aria-label="Drag on canvas to pan or to select"
+        data-testid="canvas-mode"
+      />
+      <Button size="compact-xs" variant={minimap ? "filled" : "default"} aria-pressed={minimap} onClick={() => setMinimap((m) => !m)} data-testid="canvas-minimap">
+        Minimap
+      </Button>
+    </Group>
+  );
+
   const dictEntries = projectEntries(project);
-  const blockTab = shownBlock && (
+  const blockEditor = shownBlock && (
     <BlockInspector
       key={`${shownBlock.id}:${shownBlock.name}:${JSON.stringify(shownBlock.parameters)}:${shownBlock.ports.map((p) => p.signal_type).join()}`}
       block={shownBlock}
-      layout="ribbon"
+      layout="panel"
       onApply={(name, params) => {
         const ed = activeEditor();
         if (!ed?.setBlockParams(shownBlock.id, name, params)) return false;
@@ -712,30 +717,11 @@ export function AaronWorkbench(): ReactElement {
               ...(value && !dictEntries.some((e) => e.entry.id === value) ? [{ value, label: `${value} (missing!)` }] : []),
             ]}
             data-testid="inspector-param-param_id"
-            style={{ width: 180 }}
           />
         ),
       }}
     />
   );
-
-  // ── Simulation controls ───────────────────────────────────────────────────
-  const handleSimStep = useCallback(() => {
-    setSimState((s) => ({ ...s, tick: s.tick + 1 }));
-    handleInteract();
-  }, [handleInteract]);
-  const handleSimRun = useCallback(() => {
-    setSimState((s) => ({ ...s, running: true, paused: false }));
-    handleInteract();
-  }, [handleInteract]);
-  const handleSimPause = useCallback(() => {
-    setSimState((s) => ({ ...s, running: false, paused: true }));
-    handleInteract();
-  }, [handleInteract]);
-  const handleSimReset = useCallback(() => {
-    setSimState({ tick: 0, running: false, paused: false });
-    handleInteract();
-  }, [handleInteract]);
 
   // ── Workspace test API ────────────────────────────────────────────────────
   useEffect(() => {
@@ -743,14 +729,17 @@ export function AaronWorkbench(): ReactElement {
       left: "left-panel-first-focusable",
       center: "diagram-canvas",
       right: "inspector-panel-first-focusable",
-      bottom: "bottom-panel-first-focusable",
     };
     const click = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
     const wsApi: AaronWorkspaceAPI = {
       getPanelFocus: () => "center",
       focusPanel: (panel) => document.getElementById(focusIds[panel])?.focus(),
       isCompact: () => window.innerWidth < 900,
-      getSimState: () => simState,
+      getSimState: () => {
+        // The simulation lives in the open test screen (see TestHarnessEditor).
+        const el = document.querySelector<HTMLElement>('[data-testid="sim-controls"]');
+        return { tick: Number(el?.dataset.tick ?? 0), running: el?.dataset.running === "true", paused: el?.dataset.paused === "true" };
+      },
       simStep: () => click("sim-step-btn"),
       simRun: () => click("sim-run-btn"),
       simPause: () => click("sim-pause-btn"),
@@ -760,15 +749,16 @@ export function AaronWorkbench(): ReactElement {
     return () => {
       delete (window as unknown as { aaronWorkspace?: AaronWorkspaceAPI }).aaronWorkspace;
     };
-  }, [simState]);
+  }, []);
 
   // ── Geometry: the center area fills what the visible docks leave ─────────
   const vis = (k: DockKey) => !isCompact && docks[k].visible;
   const L = vis("left") ? docks.left.size : 0;
   const R = vis("right") ? docks.right.size : 0;
-  const B = vis("bottom") ? docks.bottom.size : 0;
+  /** Center edge: the open panel's width, the collapsed rail, or 0 when compact. */
+  const edge = (k: DockKey, size: number) => (isCompact ? "0px" : size ? `${size * 100}%` : `${RAIL}px`);
   const animate = Date.now() - resizedAt.current > 300;
-  const inset = animate ? `left ${DOCK_MS}ms, right ${DOCK_MS}ms, bottom ${DOCK_MS}ms` : "none";
+  const inset = animate ? `left ${DOCK_MS}ms, right ${DOCK_MS}ms` : "none";
 
   /** react-dock props: docked edges on desktop, slide-over drawers below 900 px. */
   const dockProps = (k: DockKey, compactSize: number) =>
@@ -787,7 +777,7 @@ export function AaronWorkbench(): ReactElement {
           onSizeChange: (s: number) => resizeDock(k, s),
           zIndex: 50,
         };
-  const dockStyle = (border: "borderLeft" | "borderRight" | "borderTop"): React.CSSProperties => ({
+  const dockStyle = (border: "borderLeft" | "borderRight"): React.CSSProperties => ({
     background: "#f8f9fa",
     [border]: "1px solid #dee2e6",
     boxShadow: isCompact ? "0 0 12px rgba(0,0,0,.25)" : "none",
@@ -830,10 +820,10 @@ export function AaronWorkbench(): ReactElement {
           modelOpen={modelShown}
           onInsert={(kind) => activeEditor()?.insertBlock(kind)}
           code={codeTab}
-          docks={{ left: docks.left.visible, right: docks.right.visible, bottom: docks.bottom.visible }}
+          docks={{ left: docks.left.visible, right: docks.right.visible }}
           onToggleDock={toggleDock}
           onResetLayout={resetLayout}
-          block={blockTab}
+          canvas={canvasTools}
         />
       </div>
       <NameModal prompt={namePrompt} onClose={() => setNamePrompt(null)} />
@@ -858,7 +848,7 @@ export function AaronWorkbench(): ReactElement {
           aria-label="Panel switcher"
           data-testid="compact-panel-switcher"
         >
-          {(["left", "center", "right", "bottom"] as PanelKey[]).map((p) => (
+          {(["left", "center", "right"] as PanelKey[]).map((p) => (
             <button
               key={p}
               role="tab"
@@ -893,10 +883,10 @@ export function AaronWorkbench(): ReactElement {
       <div
         style={{
           position: "absolute",
-          left: `${L * 100}%`,
-          right: `${R * 100}%`,
+          left: edge("left", L),
+          right: edge("right", R),
           top: 0,
-          bottom: isCompact ? 40 : `${B * 100}%`,
+          bottom: isCompact ? 40 : 0,
           transition: inset,
         }}
         data-testid="center-area"
@@ -967,6 +957,9 @@ export function AaronWorkbench(): ReactElement {
                       onInteract={handleInteract}
                       onSelect={setSelectedBlock}
                       linked={implemented(path)}
+                      panMode={panMode}
+                      minimap={minimap}
+                      onZoom={setZoom}
                     />
                   </ReactFlowProvider>
                 ) : (
@@ -982,7 +975,9 @@ export function AaronWorkbench(): ReactElement {
                           latest={flushed}
                           onSave={(t) => saveDoc(path, t)}
                           results={testResults[path] ?? {}}
-                          onResults={(r) => { setTestResults((all) => ({ ...all, [path]: r })); showDock("bottom"); setBottomTab("test-manager"); }}
+                          onResults={(r) => setTestResults((all) => ({ ...all, [path]: r }))}
+                          allResults={testResults}
+                          onOpenCase={(test, id) => { openFile(test); setFocusCase({ path: test, id }); }}
                           focusCase={focusCase?.path === path ? focusCase.id : null}
                           linkedReqs={reqsByCase(project, path)}
                         />
@@ -1042,130 +1037,36 @@ export function AaronWorkbench(): ReactElement {
           </Tabs.Panel>
         </Tabs>
 
-        {/* Edge handles to bring back hidden docks */}
-        {!isCompact && (["left", "right", "bottom"] as DockKey[]).filter((k) => !docks[k].visible).map((k) => (
-          <button
-            key={k}
-            onClick={() => showDock(k)}
-            data-testid={`dock-reveal-${k}`}
-            aria-label={`Show ${DOCK_TITLE[k]}`}
-            title={`Show ${DOCK_TITLE[k]} (Ctrl+Alt+${k === "left" ? 1 : k === "right" ? 2 : 3})`}
-            style={REVEAL[k]}
-          >
-            {k === "left" ? "›" : k === "right" ? "‹" : "︿"}
-          </button>
-        ))}
       </div>
+
+      {/* Collapsed side panels leave a rail; click it to expand */}
+      {!isCompact && (["left", "right"] as DockKey[]).filter((k) => !docks[k].visible).map((k) => (
+        <button
+          key={k}
+          onClick={() => showDock(k)}
+          data-testid={`dock-reveal-${k}`}
+          aria-label={`Show ${DOCK_TITLE[k]}`}
+          title={`Show ${DOCK_TITLE[k]} (Ctrl+Alt+${k === "left" ? 1 : 2})`}
+          style={{ ...RAIL_STYLE, [k]: 0, [k === "left" ? "borderRight" : "borderLeft"]: "1px solid #dee2e6" }}
+        >
+          <span aria-hidden="true">{k === "left" ? "»" : "«"}</span>
+          <span style={{ writingMode: "vertical-rl", transform: k === "left" ? "rotate(180deg)" : undefined, letterSpacing: 1 }}>
+            {DOCK_TITLE[k].toUpperCase()}
+          </span>
+        </button>
+      ))}
 
       {/* ── Right dock — Properties ─────────────────────────────────── */}
       <Dock position="right" fluid duration={DOCK_MS} dockStyle={dockStyle("borderLeft")} dimStyle={DIM} {...dockProps("right", 0.85)}>
         <DockHeader title="Properties" dock="right" onHide={isCompact ? () => setCompactPanel("center") : () => toggleDock("right")} />
-        <PropertiesPanel block={shownBlock} dictNames={Object.fromEntries(dictEntries.map(({ entry }) => [entry.id, entry.name]))}
+        <PropertiesPanel
+          block={shownBlock}
+          dictNames={Object.fromEntries(dictEntries.map(({ entry }) => [entry.id, entry.name]))}
           reqs={shownBlock && activePath ? reqsOfBlock(project, activePath, shownBlock.id) : []}
-        />
-      </Dock>
-
-      {/* ── Bottom dock — Simulation, Scope, Diagnostics, Test Manager ─ */}
-      <Dock
-        position="bottom"
-        fluid
-        duration={DOCK_MS}
-        dimStyle={DIM}
-        {...dockProps("bottom", 0.6)}
-        // Spans only the gap between the side docks (react-dock leaves left/width to dockStyle).
-        dockStyle={{ ...dockStyle("borderTop"), left: `${L * 100}%`, width: `${(1 - L - R) * 100}%` }}
-      >
-        <div
-          style={{ height: "100%", display: "flex", flexDirection: "column" }}
-          data-testid="bottom-panel"
-          role="region"
-          aria-label="Scope, diagnostics and simulation controls"
+          diagnostics={modelShown}
         >
-          {/* Simulation controls */}
-          <div
-            style={{
-              padding: "4px 8px",
-              borderBottom: "1px solid #dee2e6",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-            data-testid="sim-controls"
-            role="toolbar"
-            aria-label="Simulation controls"
-          >
-            <Text size="xs" fw={700} style={{ marginRight: 4 }}>
-              Simulation
-            </Text>
-            <Tooltip label="Step one tick (tick 0 → 1 → …)">
-              <Button size="xs" variant="light" data-testid="sim-step-btn" aria-label="Step simulation one tick" onClick={handleSimStep}>
-                Step
-              </Button>
-            </Tooltip>
-            <Tooltip label="Run simulation continuously">
-              <Button size="xs" variant="light" color="green" data-testid="sim-run-btn" aria-label="Run simulation" onClick={handleSimRun} disabled={simState.running}>
-                Run
-              </Button>
-            </Tooltip>
-            <Tooltip label="Pause simulation">
-              <Button size="xs" variant="light" color="yellow" data-testid="sim-pause-btn" aria-label="Pause simulation" onClick={handleSimPause} disabled={!simState.running}>
-                Pause
-              </Button>
-            </Tooltip>
-            <Tooltip label="Reset to tick 0">
-              <Button size="xs" variant="light" color="red" data-testid="sim-reset-btn" aria-label="Reset simulation to tick 0" onClick={handleSimReset}>
-                Reset
-              </Button>
-            </Tooltip>
-            <Text size="xs" c="dimmed" data-testid="sim-tick-label" aria-label={`Simulation tick: ${simState.tick}`}>
-              Tick: {simState.tick}
-              {simState.running ? " ▶" : simState.paused ? " ⏸" : ""}
-            </Text>
-            <ActionIcon
-              size="sm"
-              variant="subtle"
-              color="gray"
-              ml="auto"
-              onClick={isCompact ? () => setCompactPanel("center") : () => toggleDock("bottom")}
-              aria-label="Hide simulation and tests panel"
-              data-testid="dock-hide-bottom"
-            >
-              ﹀
-            </ActionIcon>
-          </div>
-
-          {/* Tabs: Scope / Diagnostics / Test Manager */}
-          <Tabs
-            value={bottomTab}
-            onChange={setBottomTab}
-            style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
-          >
-            <Tabs.List>
-              <Tabs.Tab value="scope" data-testid="bottom-tab-scope" aria-label="Scope panel" id="bottom-panel-first-focusable">
-                Scope
-              </Tabs.Tab>
-              <Tabs.Tab value="diagnostics" data-testid="bottom-tab-diagnostics" aria-label="Diagnostics panel">
-                Diagnostics
-              </Tabs.Tab>
-              <Tabs.Tab value="test-manager" data-testid="bottom-tab-test-manager" aria-label="Test manager panel">
-                Test Manager
-              </Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="scope" style={{ flex: 1, overflow: "auto", padding: 8 }}>
-              <ScopePanel />
-            </Tabs.Panel>
-            <Tabs.Panel value="diagnostics" style={{ flex: 1, overflow: "auto", padding: 8 }}>
-              <DiagnosticsPanelPlaceholder />
-            </Tabs.Panel>
-            <Tabs.Panel value="test-manager" style={{ flex: 1, overflow: "auto", padding: 8 }}>
-              <TestManagerResults
-                results={testResults}
-                onOpen={(path, id) => { openFile(path); setFocusCase({ path, id }); }}
-                onClear={() => setTestResults({})}
-              />
-            </Tabs.Panel>
-          </Tabs>
-        </div>
+          {blockEditor}
+        </PropertiesPanel>
       </Dock>
 
       {/* ── Hidden status elements (P0 compat + test helpers) ────────── */}
@@ -1174,10 +1075,8 @@ export function AaronWorkbench(): ReactElement {
         data-testid="layout-status"
         data-left-size={String(docks.left.size)}
         data-right-size={String(docks.right.size)}
-        data-bottom-size={String(docks.bottom.size)}
         data-left-visible={String(docks.left.visible)}
         data-right-visible={String(docks.right.visible)}
-        data-bottom-visible={String(docks.bottom.visible)}
         data-interact-count={String(interactCount)}
         style={{ display: "none" }}
         aria-hidden="true"
@@ -1202,16 +1101,12 @@ const TOP_BAR_HEIGHT = 112;
 
 const DIM: React.CSSProperties = { background: "rgba(0, 0, 0, 0.25)" };
 
-const DOCK_TITLE: Record<DockKey, string> = { left: "Explorer", right: "Properties", bottom: "Simulation & tests" };
+const DOCK_TITLE: Record<DockKey, string> = { left: "Explorer", right: "Properties" };
 
-const REVEAL_BASE: React.CSSProperties = {
-  position: "absolute", zIndex: 20, border: "1px solid #ced4da", background: "#f1f3f5", color: "#495057",
-  cursor: "pointer", fontSize: 12, padding: 0,
-};
-const REVEAL: Record<DockKey, React.CSSProperties> = {
-  left: { ...REVEAL_BASE, left: 0, top: "45%", width: 14, height: 48, borderRadius: "0 4px 4px 0" },
-  right: { ...REVEAL_BASE, right: 0, top: "45%", width: 14, height: 48, borderRadius: "4px 0 0 4px" },
-  bottom: { ...REVEAL_BASE, bottom: 0, left: "45%", width: 48, height: 14, borderRadius: "4px 4px 0 0" },
+const RAIL_STYLE: React.CSSProperties = {
+  position: "absolute", top: 0, bottom: 0, width: RAIL, zIndex: 20, background: "#f1f3f5", color: "#495057",
+  border: "none", cursor: "pointer", fontSize: 11, fontWeight: 700, padding: "6px 0",
+  display: "flex", flexDirection: "column", alignItems: "center", gap: 8,
 };
 
 /** Title strip of a side dock with a hide button. */
@@ -1228,73 +1123,25 @@ function DockHeader({ title, dock, onHide }: { title: string; dock: DockKey; onH
 
 // ─── Properties dock (read-only detail of the selection) ───────────────────
 
-/** Bottom-dock Test Manager: last MIL results of every suite run this session. */
-function TestManagerResults({ results, onOpen, onClear }: {
-  results: Record<string, Record<string, CaseResult>>;
-  onOpen(path: string, caseId: string): void;
-  onClear(): void;
-}): ReactElement {
-  const rows = Object.entries(results).flatMap(([path, cases]) => Object.values(cases).map((c) => ({ path, c })));
-  if (rows.length === 0)
-    return (
-      <Text size="xs" c="dimmed" data-testid="test-manager-empty">
-        No results yet. Open a .test file and press Run all (MIL, in the browser). SIL runs the compiled C from the CLI:
-        <code> aaron test &lt;cli-project.json&gt; --backend native</code>
-      </Text>
-    );
-  const pass = rows.filter((r) => r.c.verdict === "pass").length;
-  return (
-    <Stack gap={4} data-testid="test-manager-results">
-      <Group gap="xs">
-        <Badge color={pass === rows.length ? "green" : "red"}>{pass}/{rows.length} passed</Badge>
-        <Button size="compact-xs" variant="subtle" onClick={onClear}>Clear</Button>
-      </Group>
-      <Table fz="xs" withTableBorder verticalSpacing={2} highlightOnHover>
-        <Table.Thead>
-          <Table.Tr><Table.Th>Suite</Table.Th><Table.Th>Case</Table.Th><Table.Th>Verdict</Table.Th><Table.Th>First failing tick</Table.Th><Table.Th>Assessed</Table.Th></Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {rows.map(({ path, c }) => (
-            <Table.Tr key={path + c.case_id} style={{ cursor: "pointer" }} onClick={() => onOpen(path, c.case_id)} data-testid={`tm-row-${c.case_id}`}>
-              <Table.Td>{path.split("/").pop()}</Table.Td>
-              <Table.Td>{c.case_id}</Table.Td>
-              <Table.Td><Badge size="xs" color={c.verdict === "pass" ? "green" : c.verdict === "unassessed" ? "gray" : "red"}>{c.verdict}</Badge></Table.Td>
-              <Table.Td>{c.first_failing_tick ?? "—"}</Table.Td>
-              <Table.Td>{c.assessed}</Table.Td>
-            </Table.Tr>
-          ))}
-        </Table.Tbody>
-      </Table>
-    </Stack>
-  );
-}
-
-function PropertiesPanel({ block, dictNames, reqs, children }: {
+function PropertiesPanel({ block, dictNames, reqs, diagnostics, children }: {
   block: Block | null;
   dictNames: Record<string, string>;
   reqs: { id: string; title?: string }[];
+  /** Show the active model's diagnostics. */
+  diagnostics: boolean;
+  /** The block editor (BlockInspector) for the selection. */
   children?: React.ReactNode;
 }): ReactElement {
   const spec = block ? BLOCK_SPECS[block.kind] : null;
   return (
-    <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector — block properties and requirements">
+    <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector — block properties and requirements" style={{ height: "calc(100% - 30px)", overflowY: "auto" }}>
       <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>
         {block ? block.name : "Inspector"}
       </Text>
       {block && spec ? (
-        <Stack gap={4} data-testid="properties-block">
+        <Stack gap={6} data-testid="properties-block">
           <Text size="xs"><b>{spec.label}</b> <span style={{ color: "#868e96" }}>· {spec.category} · {block.id}</span></Text>
-          <Text size="xs" c="dimmed">{spec.description}</Text>
-          <Text size="xs" fw={600}>Ports</Text>
-          {block.ports.map((p) => (
-            <Text key={p.id} size="xs" ff="monospace">
-              {p.direction === "in" ? "→" : "←"} {p.name}: {p.signal_type}{p.direct_feedthrough ? "" : " (non-feedthrough)"}
-            </Text>
-          ))}
-          {Object.keys(block.parameters).length > 0 && <Text size="xs" fw={600}>Parameters</Text>}
-          {Object.entries(block.parameters).map(([k, v]) => (
-            <Text key={k} size="xs" ff="monospace">{k} = {JSON.stringify(v)}</Text>
-          ))}
+          {children}
           {block.kind === "parameter" && !dictNames[String(block.parameters.param_id ?? "")] && (
             <Text size="xs" c="red" data-testid="properties-missing-entry">
               ⚠ param_id "{String(block.parameters.param_id ?? "")}" is not a dictionary entry
@@ -1308,69 +1155,35 @@ function PropertiesPanel({ block, dictNames, reqs, children }: {
             {reqs.length === 0 && <Text size="xs" c="dimmed">None linked — link from a .req file.</Text>}
             {reqs.map((r) => <Text key={r.id} size="xs">• <b>{r.id}</b> {r.title}</Text>)}
           </div>
-          <Text size="xs" c="dimmed">Edit name and parameters in the Block tab of the ribbon.</Text>
         </Stack>
       ) : (
         <Text size="xs" c="dimmed" data-testid="inspector-hint">
-          Select a block on the canvas to inspect its properties.
+          Select a block on the canvas to edit its properties.
         </Text>
       )}
-      {children}
+      {diagnostics && <DiagnosticsPanel />}
     </Stack>
   );
 }
 
-// ─── Scope panel (placeholder — ARN-SCOPE-002, F14) ────────────────────────
+// ─── Diagnostics of the active model (filled by FlowEditor.runValidation) ──
 
-function ScopePanel(): ReactElement {
-  return (
-    <div
-      data-testid="scope-panel"
-      role="region"
-      aria-label="Scope waveform display"
-      style={{
-        height: "100%",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        color: "#868e96",
-        fontSize: 11,
-      }}
-    >
-      <Stack align="center" gap={4}>
-        <Text size="xs" c="dimmed">
-          Scope — waveform display for probe signals
-        </Text>
-        <Text size="xs" c="dimmed" data-testid="scope-no-probes">
-          Add a Probe block and run simulation to see waveforms.
-        </Text>
-        <Text size="xs" c="dimmed">
-          Chunk transport: transferable ArrayBuffer (no SharedArrayBuffer required).
-        </Text>
-      </Stack>
-    </div>
-  );
-}
-
-// ─── Diagnostics panel placeholder ────────────────────────────────────────
-
-function DiagnosticsPanelPlaceholder(): ReactElement {
+function DiagnosticsPanel(): ReactElement {
   return (
     <div
       data-testid="diagnostics-panel"
       role="region"
       aria-label="Diagnostics panel"
-      style={{ height: "100%", fontSize: 11 }}
+      style={{ fontSize: 11, borderTop: "1px solid #dee2e6", paddingTop: 6 }}
     >
-      <Text size="xs" c="dimmed">
-        Diagnostics — click an error to highlight the affected block.
-      </Text>
+      <Text size="xs" fw={600}>Diagnostics</Text>
+      <Text size="xs" c="dimmed">Click an entry to highlight the block.</Text>
       <div
         id="diagnostics-list"
         data-testid="diagnostics-list"
         aria-live="polite"
         aria-label="Diagram diagnostics"
-        style={{ marginTop: 8 }}
+        style={{ marginTop: 4 }}
       />
     </div>
   );
@@ -1390,12 +1203,16 @@ interface DiagramSnapshot {
   connections: PortConnection[];
 }
 
+type CanvasOp = "in" | "out" | "reset" | "fit";
+
 /** A mounted diagram editor: which model file it shows, and its current content. */
 interface DiagramHandle {
   path: string;
   snapshot(): DiagramSnapshot & { layout: ModelFile["layout"] };
   setBlockParams(blockId: string, name: string, parameters: Record<string, unknown>): boolean;
   setBlockType(blockId: string, group: number, type: ScalarType): boolean;
+  /** Zoom in/out, back to 100 %, or fit the diagram in view. */
+  canvas(op: CanvasOp): void;
   /** Insert at a screen point (default: the visible canvas center). */
   insertBlock(kind: BlockKind, at?: { x: number; y: number }): InsertBlockResult;
   selectBlock(blockId: string): void;
@@ -1466,7 +1283,7 @@ interface AaronWorkspaceAPI {
   getPanelFocus(): PanelKey;
   focusPanel(panel: PanelKey): void;
   isCompact(): boolean;
-  getSimState(): SimState;
+  getSimState(): { tick: number; running: boolean; paused: boolean };
   simStep(): void;
   simRun(): void;
   simPause(): void;
@@ -1489,10 +1306,15 @@ interface FlowEditorProps {
   onSelect: (block: Block | null) => void;
   /** Blocks linked to a requirement (badge). */
   linked: Set<string>;
+  /** Dragging the empty canvas pans it, or draws a selection box. */
+  panMode: "pan" | "select";
+  minimap: boolean;
+  /** Zoom level of the active editor (ribbon readout). */
+  onZoom(zoom: number): void;
 }
 
-function FlowEditor({ editors, path, active, initialModel, onChange, onInteract, onSelect, linked }: FlowEditorProps): ReactElement {
-  const { setViewport, getViewport, screenToFlowPosition } = useReactFlow();
+function FlowEditor({ editors, path, active, initialModel, onChange, onInteract, onSelect, linked, panMode, minimap, onZoom }: FlowEditorProps): ReactElement {
+  const { setViewport, getViewport, screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   const activeRef = useRef(active);
   activeRef.current = active;
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1523,6 +1345,13 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
     },
     selectBlock: (blockId) => selectBlock(blockId),
     setBlockType: (blockId, group, type) => setBlockType(blockId, group, type),
+    canvas: (op) => {
+      const duration = 150;
+      if (op === "in") zoomIn({ duration });
+      else if (op === "out") zoomOut({ duration });
+      else if (op === "reset") zoomTo(1, { duration });
+      else fitView({ duration, padding: 0.2 });
+    },
   };
   const handleRef = useRef(handle);
   handleRef.current = handle;
@@ -2140,8 +1969,14 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
         onConnect={onConnect}
         isValidConnection={isValidConnection}
         onMoveEnd={handleMoveEnd}
+        onMove={(_e, vp) => { if (activeRef.current) onZoom(vp.zoom); }}
+        onInit={(inst) => { if (activeRef.current) onZoom(inst.getZoom()); }}
+        panOnDrag={panMode === "pan" ? true : [1, 2]}
+        selectionOnDrag={panMode === "select"}
         onSelectionChange={onSelectionChange}
         deleteKeyCode={null}
+        minZoom={0.1}
+        maxZoom={4}
         fitView
         style={{ width: "100%", height: "100%" }}
         aria-label="Block diagram canvas"
@@ -2149,7 +1984,7 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
       >
         <Background />
         <Controls aria-label="Diagram controls" />
-        <MiniMap aria-label="Diagram minimap" />
+        {minimap && <MiniMap aria-label="Diagram minimap" pannable zoomable />}
       </ReactFlow>
       </div>
 

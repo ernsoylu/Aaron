@@ -89,7 +89,7 @@ test.describe("Document editors", () => {
       ed.selectBlock(b.blockId);
       return b.blockId;
     });
-    await expect(page.getByTestId("ribbon-tab-block")).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("right-panel").getByTestId("block-inspector")).toBeVisible();
     await page.getByTestId("inspector-param-param_id").selectOption({ label: "k_gain : i16" });
     await page.getByTestId("inspector-apply").click();
     await expect(page.getByTestId("properties-block")).toContainText("k_gain");
@@ -100,7 +100,7 @@ test.describe("Document editors", () => {
     await page.getByTestId("dd-used-0").click();
     await page.getByTestId(`dd-reveal-${id}`).click();
     await expect(page.locator('[data-doc-path="models/Model.model"]')).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByTestId("ribbon-tab-block")).toBeVisible();
+    await expect(page.getByTestId("block-inspector")).toBeVisible();
   });
 
   test("test harness: step stimulus, capture baseline, run passes, edited expectation fails", async ({ page }) => {

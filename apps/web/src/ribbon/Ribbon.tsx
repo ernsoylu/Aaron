@@ -1,7 +1,8 @@
 /**
  * Tabbed ribbon (Simulink-style): Modeling (block library dropdowns per
- * category + search), C Code (compiler options and generation), View (docks)
- * and a contextual Block tab shown while one block is selected.
+ * category + search), C Code (compiler options and generation) and View
+ * (side panels and canvas zoom/pan controls). Blocks are edited in the
+ * Properties panel.
  */
 
 import React, { useState, type ReactElement, type ReactNode } from "react";
@@ -12,7 +13,7 @@ import { BLOCK_SPECS, CATEGORIES, P1_PALETTE_ORDER } from "../editor/blockDefs";
 /** MIME type carried by a library item dragged onto the canvas. */
 export const BLOCK_DRAG_MIME = "application/x-aaron-block";
 
-export type DockKey = "left" | "right" | "bottom";
+export type DockKey = "left" | "right";
 
 export interface RibbonProps {
   tab: string;
@@ -25,11 +26,11 @@ export interface RibbonProps {
   docks: Record<DockKey, boolean>;
   onToggleDock(k: DockKey): void;
   onResetLayout(): void;
-  /** Contextual Block tab content; null hides the tab. */
-  block: ReactNode | null;
+  /** Canvas controls (zoom, fit, pan/select, minimap) for the View tab. */
+  canvas: ReactNode;
 }
 
-const DOCK_LABEL: Record<DockKey, string> = { left: "Project explorer", right: "Properties", bottom: "Simulation & tests" };
+const DOCK_LABEL: Record<DockKey, string> = { left: "Project explorer", right: "Properties" };
 
 export function Ribbon(p: RibbonProps): ReactElement {
   return (
@@ -46,11 +47,6 @@ export function Ribbon(p: RibbonProps): ReactElement {
         <Tabs.Tab value="modeling" data-testid="ribbon-tab-modeling">Modeling</Tabs.Tab>
         <Tabs.Tab value="code" data-testid="ribbon-tab-code">C Code</Tabs.Tab>
         <Tabs.Tab value="view" data-testid="ribbon-tab-view">View</Tabs.Tab>
-        {p.block && (
-          <Tabs.Tab value="block" data-testid="ribbon-tab-block" color="orange" style={{ fontWeight: 700 }}>
-            Block
-          </Tabs.Tab>
-        )}
       </Tabs.List>
 
       <Tabs.Panel value="modeling" style={PANEL}>
@@ -77,14 +73,11 @@ export function Ribbon(p: RibbonProps): ReactElement {
           <Button size="compact-xs" variant="subtle" onClick={p.onResetLayout} data-testid="view-reset-layout">
             Reset layout
           </Button>
-          <Text size="xs" c="dimmed">Ctrl+Alt+1/2/3 toggle panels · Alt+1–4 focus panels</Text>
+          <Text size="xs" fw={700} ml="md">Canvas</Text>
+          {p.canvas}
+          <Text size="xs" c="dimmed" ml="md">Ctrl+Alt+1/2 toggle panels</Text>
         </Group>
       </Tabs.Panel>
-      {p.block && (
-        <Tabs.Panel value="block" style={PANEL}>
-          {p.block}
-        </Tabs.Panel>
-      )}
     </Tabs>
   );
 }
