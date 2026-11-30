@@ -4,6 +4,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -27,8 +28,10 @@ test.describe("Block library", () => {
   test("ribbon lists the library by category", async ({ page }) => {
     await load(page);
     const ribbon = page.getByTestId("block-ribbon");
-    for (const k of ["product", "pid", "lookup_1d", "logical", "delay", "terminator"])
-      await expect(ribbon.getByTestId(`palette-btn-${k}`)).toBeVisible();
+    for (const k of ["product", "pid", "lookup_1d", "logical", "delay", "terminator"]) {
+      await expect(await showPaletteItem(page, k)).toBeVisible();
+      await page.keyboard.press("Escape");
+    }
     await expect(ribbon.getByText("Discrete", { exact: true })).toBeVisible();
     expect(await page.getByTestId("block-palette").locator("[data-palette-kind]").count()).toBe(44);
   });
@@ -64,6 +67,7 @@ test.describe("Block library", () => {
     ).toMatchObject({ name: "k_scale", parameters: { gain: 2.5 } });
     expect(await ed(page)(() => (window as unknown as { aaronEditor: Ed }).aaronEditor.validateDiagramNow())).toEqual([]);
 
+    await openCodeTab(page);
     await page.getByTestId("run-generate-btn").click();
     await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");
     await page.getByTestId("open-c-preview-btn").click();

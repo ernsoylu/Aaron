@@ -23,6 +23,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -207,9 +208,10 @@ test.describe("T09 — Editor (F08 graph-and-edit)", () => {
 
     for (const kind of kinds) {
       await expect(
-        page.locator(`[data-palette-kind="${kind}"]`),
+        await showPaletteItem(page, kind),
         `palette entry for "${kind}" must be visible`
       ).toBeVisible();
+      await page.keyboard.press("Escape");
     }
   });
 

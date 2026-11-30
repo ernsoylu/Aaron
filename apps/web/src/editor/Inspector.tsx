@@ -6,7 +6,7 @@
  */
 
 import React, { useState, type ReactElement } from "react";
-import { Button, Checkbox, NativeSelect, Stack, Text, TextInput } from "@mantine/core";
+import { Button, Checkbox, Group, NativeSelect, Stack, Text, TextInput } from "@mantine/core";
 import type { Block } from "../schema/types";
 import { BLOCK_PARAMS, BLOCK_SPECS, fieldType, type ParamField } from "./blockDefs";
 
@@ -48,9 +48,13 @@ interface Props {
   block: Block;
   /** Apply a new name and parameters; returns false if the block is gone. */
   onApply(name: string, parameters: Record<string, unknown>): boolean;
+  /** "ribbon": one horizontal row for the contextual Block tab. */
+  layout?: "panel" | "ribbon";
+  /** Extra field controls, keyed by parameter (e.g. a dictionary picker for param_id). */
+  fieldOverride?: Partial<Record<string, (value: string, set: (v: string) => void) => ReactElement>>;
 }
 
-export function BlockInspector({ block, onApply }: Props): ReactElement {
+export function BlockInspector({ block, onApply, layout = "panel", fieldOverride }: Props): ReactElement {
   const fields = BLOCK_PARAMS[block.kind] ?? [];
   const spec = BLOCK_SPECS[block.kind];
   const [draft, setDraft] = useState<Draft>(() => toDraft(block, fields));
@@ -65,31 +69,45 @@ export function BlockInspector({ block, onApply }: Props): ReactElement {
     if (!onApply(name, params)) setError("Block no longer exists");
   }
 
+  const row = layout === "ribbon";
+  const Fields = row ? Group : Stack;
+  const fieldStyle = row ? { width: 130 } : undefined;
+  const controls = (
+    <>
+      <TextInput size="xs" label="Name" value={String(draft.name)} onChange={(e) => set("name", e.currentTarget.value)} data-testid="inspector-name" style={fieldStyle} />
+      {fields.map((f) => {
+        const id = `inspector-param-${f.key}`;
+        const v = draft[f.key];
+        const custom = fieldOverride?.[f.key];
+        if (custom) return <React.Fragment key={f.key}>{custom(String(v), (x) => set(f.key, x))}</React.Fragment>;
+        if (f.kind === "flag" || (f.kind === "value" && fieldType(f, block.ports) === "bool")) {
+          return <Checkbox key={f.key} size="xs" label={f.label} checked={v === true || v === "true"} onChange={(e) => set(f.key, e.currentTarget.checked)} data-testid={id} />;
+        }
+        if (f.kind === "choice") {
+          return <NativeSelect key={f.key} size="xs" label={f.label} data={f.options} value={String(v)} onChange={(e) => set(f.key, e.currentTarget.value)} data-testid={id} style={fieldStyle} />;
+        }
+        return <TextInput key={f.key} size="xs" label={f.label} value={String(v)} onChange={(e) => set(f.key, e.currentTarget.value)} data-testid={id} style={fieldStyle} />;
+      })}
+      <Button size="xs" type="submit" data-testid="inspector-apply">Apply</Button>
+    </>
+  );
+
   return (
     <Stack gap={4} role="group" aria-label={`${spec.label} block properties`} data-testid="block-inspector">
-      <Text size="sm" fw={700}>{spec.label}</Text>
-      <Text size="xs" c="dimmed">{spec.description}</Text>
-      <Text size="xs" c="dimmed" data-testid="inspector-ports">
-        {block.ports.map((p) => `${p.direction === "in" ? "→" : "←"}${p.name}: ${p.signal_type}`).join("  ")}
-      </Text>
+      {!row && <Text size="sm" fw={700}>{spec.label}</Text>}
+      {!row && <Text size="xs" c="dimmed">{spec.description}</Text>}
+      {!row && (
+        <Text size="xs" c="dimmed" data-testid="inspector-ports">
+          {block.ports.map((p) => `${p.direction === "in" ? "→" : "←"}${p.name}: ${p.signal_type}`).join("  ")}
+        </Text>
+      )}
       <form onSubmit={(e) => { e.preventDefault(); apply(); }}>
-        <Stack gap={4}>
-          <TextInput size="xs" label="Name" value={String(draft.name)} onChange={(e) => set("name", e.currentTarget.value)} data-testid="inspector-name" />
-          {fields.map((f) => {
-            const id = `inspector-param-${f.key}`;
-            const v = draft[f.key];
-            if (f.kind === "flag" || (f.kind === "value" && fieldType(f, block.ports) === "bool")) {
-              return <Checkbox key={f.key} size="xs" label={f.label} checked={v === true || v === "true"} onChange={(e) => set(f.key, e.currentTarget.checked)} data-testid={id} />;
-            }
-            if (f.kind === "choice") {
-              return <NativeSelect key={f.key} size="xs" label={f.label} data={f.options} value={String(v)} onChange={(e) => set(f.key, e.currentTarget.value)} data-testid={id} />;
-            }
-            return <TextInput key={f.key} size="xs" label={f.label} value={String(v)} onChange={(e) => set(f.key, e.currentTarget.value)} data-testid={id} />;
-          })}
-          {error && <Text size="xs" c="red" role="alert" data-testid="inspector-error">{error}</Text>}
-          <Button size="xs" type="submit" data-testid="inspector-apply">Apply</Button>
-        </Stack>
+        <Fields gap={row ? "xs" : 4} {...(row ? { wrap: "nowrap" as const, align: "flex-end" } : {})}>
+          {row && <Text size="xs" fw={700} style={{ alignSelf: "center" }}>{spec.label}</Text>}
+          {controls}
+        </Fields>
       </form>
+      {error && <Text size="xs" c="red" role="alert" data-testid="inspector-error">{error}</Text>}
     </Stack>
   );
 }

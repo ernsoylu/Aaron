@@ -28,6 +28,7 @@
  */
 
 import React, {
+  useLayoutEffect,
   useState,
   useCallback,
   useEffect,
@@ -56,11 +57,11 @@ import {
   Badge,
   Button,
   Group,
+  NativeSelect,
   Stack,
+  Table,
   Tabs,
   Text,
-  TextInput,
-  ScrollArea,
   Tooltip,
   ActionIcon,
 } from "@mantine/core";
@@ -95,7 +96,15 @@ import * as store from "./project/store";
 import { unzip, zip } from "./project/zip";
 
 import { nodeTypes, SetBlockTypeContext, type BlockNodeData } from "./editor/BlockNode";
-import { BLOCK_PARAMS, BLOCK_SPECS, P1_PALETTE_ORDER, coerceValue, defaultParams, fieldType, getPortsForBlock, typeGroups } from "./editor/blockDefs";
+import { BLOCK_PARAMS, BLOCK_SPECS, coerceValue, defaultParams, fieldType, getPortsForBlock, typeGroups } from "./editor/blockDefs";
+import { BLOCK_DRAG_MIME, Ribbon, type DockKey } from "./ribbon/Ribbon";
+import { generateP1 } from "./engine/wasm";
+import { DocFrame } from "./docs/DocFrame";
+import { DictionaryEditor, projectEntries } from "./docs/DictionaryEditor";
+import { TestHarnessEditor } from "./docs/TestHarnessEditor";
+import type { CaseResult } from "./engine/wasm";
+import { projectRequirements, reqsByCase, reqsOfBlock } from "./project/links";
+import { RequirementsEditor, type BlockPick } from "./docs/RequirementsEditor";
 import { BlockInspector } from "./editor/Inspector";
 import {
   validateConnection,
@@ -116,6 +125,8 @@ const STORAGE_KEY = "aaron-p0-layout";
 interface SavedLayout {
   leftDockSize: number;
   rightDockSize: number;
+  bottomDockSize?: number;
+  visible?: Partial<Record<DockKey, boolean>>;
   viewport: Viewport | null;
 }
 
@@ -220,30 +231,112 @@ interface SimState {
 
 type PanelKey = "left" | "center" | "right" | "bottom";
 
+// ─── Docks (react-dock) ──────────────────────────────────────────────────────
+
+interface DockState {
+  size: number;
+  visible: boolean;
+}
+type Docks = Record<DockKey, DockState>;
+
+const DEFAULT_DOCKS: Docks = {
+  left: { size: 0.2, visible: true },
+  right: { size: 0.22, visible: true },
+  bottom: { size: 0.3, visible: true },
+};
+const DOCK_MS = 150;
+
+function loadDocks(): Docks {
+  const s = loadSavedLayout();
+  const v = s.visible ?? {};
+  return {
+    left: { size: s.leftDockSize ?? DEFAULT_DOCKS.left.size, visible: v.left ?? true },
+    right: { size: s.rightDockSize ?? DEFAULT_DOCKS.right.size, visible: v.right ?? true },
+    bottom: { size: s.bottomDockSize ?? DEFAULT_DOCKS.bottom.size, visible: v.bottom ?? true },
+  };
+}
+
+function persistDocks(d: Docks): void {
+  persistLayout({
+    leftDockSize: d.left.size,
+    rightDockSize: d.right.size,
+    bottomDockSize: d.bottom.size,
+    visible: { left: d.left.visible, right: d.right.visible, bottom: d.bottom.visible },
+  });
+}
+
+// ─── Open document tabs (restored per project, ARN-UI-001.04) ───────────────
+
+const C_PREVIEW = "c-preview";
+
+interface DocTabs {
+  open: string[];
+  active: string | null;
+}
+
+const tabsKey = (project: string) => `aaron-tabs:${project}`;
+
+function loadTabs(p: Project): DocTabs {
+  const exists = (path: string) => p.contents[path] !== undefined;
+  try {
+    const raw = localStorage.getItem(tabsKey(p.proj.name));
+    if (raw) {
+      const t = JSON.parse(raw) as DocTabs;
+      const open = t.open.filter(exists);
+      if (open.length) return { open, active: t.active && open.includes(t.active) ? t.active : open[0] };
+    }
+  } catch {
+    /* ignore */
+  }
+  const first = p.proj.compiler.entry_model ?? p.proj.files[0]?.path ?? null;
+  return { open: first ? [first] : [], active: first };
+}
+
+const KIND_ICON: Record<ProjectFileKind, string> = { model: "◧", dictionary: "▦", test: "✓", requirement: "☰" };
+
 // ─── Root workbench ──────────────────────────────────────────────────────────
 
 export function AaronWorkbench(): ReactElement {
-  const saved = loadSavedLayout();
   const { width } = useViewportSize();
   const isCompact = width > 0 && width < 900;
 
-  // Panel sizes (non-compact)
-  const [leftSize, setLeftSize] = useState(saved.leftDockSize);
-  const [rightSize, setRightSize] = useState(saved.rightDockSize);
-
-  // Active tab (center area)
-  const [activeTab, setActiveTab] = useState<string | null>("diagram");
+  // ── Docks ─────────────────────────────────────────────────────────────────
+  const [docks, setDocks] = useState<Docks>(loadDocks);
+  const resizedAt = useRef(0);
+  const updateDocks = useCallback((fn: (d: Docks) => Docks) => {
+    setDocks((d) => {
+      const n = fn(d);
+      persistDocks(n);
+      return n;
+    });
+  }, []);
+  const resizeDock = useCallback((k: DockKey, size: number) => {
+    resizedAt.current = Date.now();
+    // react-dock measures a bottom dock against the window; ours lives in the body below the top bar.
+    const s = k === "bottom" ? (size * window.innerHeight) / Math.max(1, window.innerHeight - TOP_BAR_HEIGHT) : size;
+    updateDocks((d) => ({ ...d, [k]: { ...d[k], size: Math.min(0.8, Math.max(0.08, s)) } }));
+  }, [updateDocks]);
+  const toggleDock = useCallback(
+    (k: DockKey) => updateDocks((d) => ({ ...d, [k]: { ...d[k], visible: !d[k].visible } })),
+    [updateDocks]
+  );
+  const showDock = useCallback(
+    (k: DockKey) => updateDocks((d) => (d[k].visible ? d : { ...d, [k]: { ...d[k], visible: true } })),
+    [updateDocks]
+  );
+  const resetLayout = useCallback(() => updateDocks(() => DEFAULT_DOCKS), [updateDocks]);
 
   // Compact-mode active panel
   const [compactPanel, setCompactPanel] = useState<PanelKey>("center");
 
-  // ── Block palette search ──────────────────────────────────────────────────
-  const [paletteSearch, setPaletteSearch] = useState("");
-  const [paletteFocusIdx, setPaletteFocusIdx] = useState(0);
-  const paletteListRef = useRef<HTMLDivElement>(null);
-
   // ── Bottom panel tab ─────────────────────────────────────────────────────
   const [bottomTab, setBottomTab] = useState<string | null>("diagnostics");
+  // MIL test results this session: test file → case id → result.
+  const [testResults, setTestResults] = useState<Record<string, Record<string, CaseResult>>>({});
+  const [focusCase, setFocusCase] = useState<{ path: string; id: string } | null>(null);
+
+  // ── Ribbon tab ───────────────────────────────────────────────────────────
+  const [ribbonTab, setRibbonTab] = useState("modeling");
 
   // ── Simulation state ─────────────────────────────────────────────────────
   const [simState, setSimState] = useState<SimState>({
@@ -252,101 +345,98 @@ export function AaronWorkbench(): ReactElement {
     paused: false,
   });
 
-  // ── Persist layout on dock resize ────────────────────────────────────────
-  const handleLeftSize = useCallback((size: number) => {
-    setLeftSize(size);
-    persistLayout({ leftDockSize: size });
-  }, []);
-
-  const handleRightSize = useCallback((size: number) => {
-    setRightSize(size);
-    persistLayout({ rightDockSize: size });
-  }, []);
-
-  // ── Keyboard: global panel-focus shortcuts ────────────────────────────────
+  // ── Keyboard: panel focus (Alt+1–4) and dock toggles (Ctrl+Alt+1–3) ───────
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (!e.altKey) return;
-      switch (e.key) {
-        case "1":
+      const digit = e.code.startsWith("Digit") ? e.code.slice(5) : e.key;
+      if (e.ctrlKey || e.metaKey) {
+        const k = ({ "1": "left", "2": "right", "3": "bottom" } as Record<string, DockKey>)[digit];
+        if (k && !isCompact) {
           e.preventDefault();
-          if (isCompact) setCompactPanel("left");
-          else document.getElementById("left-panel-first-focusable")?.focus();
-          break;
-        case "2":
-          e.preventDefault();
-          if (isCompact) setCompactPanel("center");
-          else document.getElementById("diagram-canvas")?.focus();
-          break;
-        case "3":
-          e.preventDefault();
-          if (isCompact) setCompactPanel("right");
-          else document.getElementById("inspector-panel-first-focusable")?.focus();
-          break;
-        case "4":
-          e.preventDefault();
-          if (isCompact) setCompactPanel("bottom");
-          else document.getElementById("bottom-panel-first-focusable")?.focus();
-          break;
+          toggleDock(k);
+        }
+        return;
       }
+      const focus: Record<string, [PanelKey, string]> = {
+        "1": ["left", "left-panel-first-focusable"],
+        "2": ["center", "diagram-canvas"],
+        "3": ["right", "inspector-panel-first-focusable"],
+        "4": ["bottom", "bottom-panel-first-focusable"],
+      };
+      const target = focus[digit];
+      if (!target) return;
+      e.preventDefault();
+      if (isCompact) setCompactPanel(target[0]);
+      else document.getElementById(target[1])?.focus();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isCompact]);
-
-  // ── Palette keyboard navigation ───────────────────────────────────────────
-  const filteredPalette = P1_PALETTE_ORDER.filter((kind) =>
-    BLOCK_SPECS[kind].label
-      .toLowerCase()
-      .includes(paletteSearch.toLowerCase())
-  );
+  }, [isCompact, toggleDock]);
 
   // ── Insertion counter for P0 compat ──────────────────────────────────────
   const [interactCount, setInteractCount] = useState(0);
   const handleInteract = useCallback(() => setInteractCount((c) => c + 1), []);
 
-  // ── Project ───────────────────────────────────────────────────────────────
-  const diagramRef = useRef<DiagramHandle | null>(null);
+  // ── Project and open documents ───────────────────────────────────────────
+  /** Every mounted diagram editor, by model path. */
+  const editorsRef = useRef(new Map<string, DiagramHandle>());
   const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
   const [project, setProject] = useState<Project>(() => newProject("Untitled"));
   const projectRef = useRef(project);
-  const [activePath, setActivePath] = useState<string | null>(project.proj.compiler.entry_model);
+  const [tabs, setTabs] = useState<DocTabs>(() => loadTabs(project));
+  const [centerTab, setCenterTab] = useState<string>(() => tabs.active ?? C_PREVIEW);
+  const [lastModel, setLastModel] = useState<string | null>(() => tabs.open.find((t) => kindOfPath(t) === "model") ?? null);
+  const activePath = tabs.active;
   const [projectStatus, setProjectStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [namePrompt, setNamePrompt] = useState<NamePrompt | null>(null);
-  // Bumped when a project is (re)loaded so the diagram editor remounts.
+  // Bumped when a project is (re)loaded so the document editors remount.
   const [loadGen, setLoadGen] = useState(0);
+
+  useEffect(() => {
+    localStorage.setItem(tabsKey(project.proj.name), JSON.stringify(tabs));
+  }, [tabs, project.proj.name]);
 
   const refreshRecent = useCallback(() => {
     store.listProjects().then(setRecent, () => {});
+  }, []);
+
+  /** Open `path` in a center tab (or focus its tab). */
+  const openDoc = useCallback((path: string) => {
+    setTabs((t) => ({ open: t.open.includes(path) ? t.open : [...t.open, path], active: path }));
+    setCenterTab(path);
+    if (kindOfPath(path) === "model") setLastModel(path);
   }, []);
 
   /** Make `p` the open project (optionally opening `active`) and persist it. */
   const commit = useCallback((p: Project, active?: string | null) => {
     projectRef.current = p;
     setProject(p);
-    if (active !== undefined) setActivePath(active);
+    if (active) openDoc(active);
     store.saveProject(p).then(refreshRecent, (e) =>
       setProjectStatus({ ok: false, text: `Save to browser storage failed: ${e}` })
     );
-  }, [refreshRecent]);
+  }, [refreshRecent, openDoc]);
 
-  /** The open project with the diagram editor's current content written back. */
+  /** The open project with every diagram editor's current content written back. */
   const flushed = useCallback((): Project => {
-    const p = projectRef.current;
-    const d = diagramRef.current;
-    if (!d || p.contents[d.path] === undefined) return p;
-    const snap = d.snapshot();
-    const prev = parseModelFile(p.contents[d.path]);
-    const text = JSON.stringify(
-      { model: { ...prev.model, blocks: snap.blocks, connections: snap.connections }, layout: snap.layout },
-      null,
-      2
-    ) + "\n";
-    return text === p.contents[d.path] ? p : updateFile(p, d.path, text);
+    let p = projectRef.current;
+    for (const [path, h] of editorsRef.current) {
+      if (p.contents[path] === undefined) continue;
+      const snap = h.snapshot();
+      const prev = parseModelFile(p.contents[path]);
+      const text = JSON.stringify(
+        { model: { ...prev.model, blocks: snap.blocks, connections: snap.connections }, layout: snap.layout },
+        null,
+        2
+      ) + "\n";
+      if (text !== p.contents[path]) p = updateFile(p, path, text);
+    }
+    return p;
   }, []);
 
-  // Autosave the diagram 300 ms after the last edit.
+  // Autosave diagrams 300 ms after the last edit.
   const saveTimer = useRef<number | undefined>(undefined);
   const handleDiagramChange = useCallback(() => {
     window.clearTimeout(saveTimer.current);
@@ -356,13 +446,22 @@ export function AaronWorkbench(): ReactElement {
     }, 300);
   }, [flushed, commit]);
 
+  /** Write one document's new text (structured editors save on every edit). */
+  const saveDoc = useCallback((path: string, text: string) => {
+    commit(updateFile(flushed(), path, text));
+  }, [flushed, commit]);
+
   /** Switch to another project (saving the current one first). */
   const loadProjectIntoWorkbench = useCallback(async (p: Project, text: string, saveCurrent = true) => {
     window.clearTimeout(saveTimer.current);
     const cur = flushed();
     if (saveCurrent && cur.proj.name !== p.proj.name) await store.saveProject(cur);
-    diagramRef.current = null;
-    commit(p, p.proj.compiler.entry_model ?? p.proj.files[0]?.path ?? null);
+    editorsRef.current.clear();
+    commit(p);
+    const t = loadTabs(p);
+    setTabs(t);
+    setCenterTab(t.active ?? C_PREVIEW);
+    setLastModel(t.open.find((x) => kindOfPath(x) === "model") ?? null);
     setLoadGen((g) => g + 1);
     setGenerated(null);
     setProjectStatus({ ok: true, text });
@@ -381,8 +480,33 @@ export function AaronWorkbench(): ReactElement {
   }, []);
 
   const openFile = useCallback((path: string) => {
-    commit(flushed(), path);
-  }, [flushed, commit]);
+    const p = flushed();
+    if (p !== projectRef.current) commit(p);
+    openDoc(path);
+  }, [flushed, commit, openDoc]);
+
+  const closeTab = useCallback((path: string) => {
+    const p = flushed();
+    if (p !== projectRef.current) commit(p);
+    const i = tabs.open.indexOf(path);
+    const open = tabs.open.filter((x) => x !== path);
+    const active = tabs.active === path ? open[Math.min(i, open.length - 1)] ?? null : tabs.active;
+    setTabs({ open, active });
+    if (centerTab === path) setCenterTab(active ?? C_PREVIEW);
+    if (lastModel === path) setLastModel(open.find((x) => kindOfPath(x) === "model") ?? null);
+  }, [tabs, centerTab, lastModel, flushed, commit]);
+
+  /** Open `model` and select `blockId` once its editor has mounted. */
+  const revealBlock = useCallback((model: string, blockId: string) => {
+    openFile(model);
+    let tries = 0;
+    const attempt = () => {
+      const ed = editorsRef.current.get(model);
+      if (ed) ed.selectBlock(blockId);
+      else if (++tries < 40) window.setTimeout(attempt, 50);
+    };
+    window.setTimeout(attempt, 0);
+  }, [openFile]);
 
   const handleNewProject = useCallback(() => {
     setNamePrompt({
@@ -490,9 +614,9 @@ export function AaronWorkbench(): ReactElement {
 
   const handleRemoveFile = useCallback((path: string) => {
     if (!window.confirm(`Remove ${path} from the project? Its content is deleted.`)) return;
-    const p = removeFile(flushed(), path);
-    commit(p, activePath === path ? p.proj.compiler.entry_model : undefined);
-  }, [flushed, commit, activePath]);
+    commit(removeFile(flushed(), path));
+    closeTab(path);
+  }, [flushed, commit, closeTab]);
 
   // ── C generation ──────────────────────────────────────────────────────────
   const [generated, setGenerated] = useState<GenerateResult | null>(null);
@@ -514,32 +638,86 @@ export function AaronWorkbench(): ReactElement {
     downloadText(`${generated.functionName}.h`, generated.header);
     downloadText(`${generated.functionName}.c`, generated.source);
   }, [handleInteract, generated]);
-  const showCPreview = useCallback(() => setActiveTab("c-preview"), []);
-  const rightPanel = (
-    <RightPanelContent
-      interactCount={interactCount}
-      onInteract={handleInteract}
-      onGenerate={handleGenerate}
-      onShowPreview={showCPreview}
-      compiler={<CompilerOptionsForm project={project} onChange={(patch) => commit(setCompiler(flushed(), patch))} />}
-      generated={generated}
-      inspector={selectedBlock && (
-        <BlockInspector
-          key={`${selectedBlock.id}:${selectedBlock.name}:${JSON.stringify(selectedBlock.parameters)}:${selectedBlock.ports.map((p) => p.signal_type).join()}`}
-          block={selectedBlock}
-          onApply={(name, params) => diagramRef.current?.setBlockParams(selectedBlock.id, name, params) ?? false}
-        />
+  const showCPreview = useCallback(() => setCenterTab(C_PREVIEW), []);
+
+  // ── Active document, selection and ribbon ─────────────────────────────────
+  const activeKind = activePath ? kindOfPath(activePath) : null;
+  const modelShown = activeKind === "model" && centerTab === activePath;
+  const shownBlock = modelShown ? selectedBlock : null;
+  // Last block selected in any model (requirements "Link to selected block").
+  const [pick, setPick] = useState<BlockPick | null>(null);
+  useEffect(() => {
+    if (shownBlock && activePath) setPick({ model: activePath, block: shownBlock.id, name: shownBlock.name });
+  }, [shownBlock, activePath]);
+  /** Blocks of `model` that implement some requirement (the "R" badge). */
+  const implemented = (model: string) =>
+    new Set(projectRequirements(project).flatMap(({ req }) => (req.links ?? []).flatMap((l) => (l.type === "implements" && l.model === model ? [l.block] : []))));
+  const activeEditor = () => (activePath ? editorsRef.current.get(activePath) : undefined);
+
+  // The contextual Block tab opens on selection and closes with it.
+  useEffect(() => {
+    setRibbonTab((t) => (shownBlock ? (t === "modeling" ? "block" : t) : t === "block" ? "modeling" : t));
+  }, [shownBlock !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const codeTab = (
+    <>
+      <CompilerOptionsForm project={project} onChange={(patch) => commit(setCompiler(flushed(), patch))} />
+      <Button size="xs" data-testid="run-generate-btn" onClick={handleGenerate} aria-label="Generate C source">
+        Generate C
+      </Button>
+      <Button size="xs" variant="light" data-testid="open-c-preview-btn" onClick={showCPreview}>
+        Open C Preview
+      </Button>
+      <Button size="xs" variant="light" data-testid="ribbon-download-btn" onClick={handleDownload} disabled={!generated?.ok}>
+        Download .c / .h
+      </Button>
+      {generated && (
+        <Text size="xs" c={generated.ok ? "green" : "red"} data-testid="generate-status" role="status" style={{ maxWidth: 360 }} lineClamp={2}>
+          {generated.ok ? `✓ Generated ${generated.functionName}.c / .h` : `✗ ${generated.error}`}
+        </Text>
       )}
-    />
+      <Button size="xs" variant="outline" data-testid="interact-btn" onClick={handleInteract} aria-label="Interact">
+        Interact
+      </Button>
+      <Text size="xs" data-testid="last-interact-label" aria-label={`Interaction count: ${interactCount}`}>
+        Count: {interactCount}
+      </Text>
+    </>
   );
 
-  const activeKind = activePath ? kindOfPath(activePath) : null;
-
-  // ── Layout panels visibility in compact mode ──────────────────────────────
-  const showLeft = !isCompact || compactPanel === "left";
-  const showCenter = !isCompact || compactPanel === "center";
-  const showRight = !isCompact || compactPanel === "right";
-  const showBottom = !isCompact || compactPanel === "bottom";
+  const dictEntries = projectEntries(project);
+  const blockTab = shownBlock && (
+    <BlockInspector
+      key={`${shownBlock.id}:${shownBlock.name}:${JSON.stringify(shownBlock.parameters)}:${shownBlock.ports.map((p) => p.signal_type).join()}`}
+      block={shownBlock}
+      layout="ribbon"
+      onApply={(name, params) => {
+        const ed = activeEditor();
+        if (!ed?.setBlockParams(shownBlock.id, name, params)) return false;
+        // A Parameter block takes its dictionary entry's type.
+        const entry = shownBlock.kind === "parameter" && dictEntries.find((e) => e.entry.id === params.param_id)?.entry;
+        if (entry && shownBlock.ports[0]?.signal_type !== entry.signal_type) ed.setBlockType(shownBlock.id, 0, entry.signal_type);
+        return true;
+      }}
+      fieldOverride={{
+        param_id: (value, set) => (
+          <NativeSelect
+            size="xs"
+            label="Dictionary entry"
+            value={value}
+            onChange={(e) => set(e.currentTarget.value)}
+            data={[
+              { value: "", label: dictEntries.length ? "(choose an entry)" : "(no dictionary entries)" },
+              ...dictEntries.map(({ entry }) => ({ value: entry.id, label: `${entry.name} : ${entry.signal_type}` })),
+              ...(value && !dictEntries.some((e) => e.entry.id === value) ? [{ value, label: `${value} (missing!)` }] : []),
+            ]}
+            data-testid="inspector-param-param_id"
+            style={{ width: 180 }}
+          />
+        ),
+      }}
+    />
+  );
 
   // ── Simulation controls ───────────────────────────────────────────────────
   const handleSimStep = useCallback(() => {
@@ -559,18 +737,78 @@ export function AaronWorkbench(): ReactElement {
     handleInteract();
   }, [handleInteract]);
 
+  // ── Workspace test API ────────────────────────────────────────────────────
+  useEffect(() => {
+    const focusIds: Record<PanelKey, string> = {
+      left: "left-panel-first-focusable",
+      center: "diagram-canvas",
+      right: "inspector-panel-first-focusable",
+      bottom: "bottom-panel-first-focusable",
+    };
+    const click = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
+    const wsApi: AaronWorkspaceAPI = {
+      getPanelFocus: () => "center",
+      focusPanel: (panel) => document.getElementById(focusIds[panel])?.focus(),
+      isCompact: () => window.innerWidth < 900,
+      getSimState: () => simState,
+      simStep: () => click("sim-step-btn"),
+      simRun: () => click("sim-run-btn"),
+      simPause: () => click("sim-pause-btn"),
+      simReset: () => click("sim-reset-btn"),
+    };
+    (window as unknown as { aaronWorkspace: AaronWorkspaceAPI }).aaronWorkspace = wsApi;
+    return () => {
+      delete (window as unknown as { aaronWorkspace?: AaronWorkspaceAPI }).aaronWorkspace;
+    };
+  }, [simState]);
+
+  // ── Geometry: the center area fills what the visible docks leave ─────────
+  const vis = (k: DockKey) => !isCompact && docks[k].visible;
+  const L = vis("left") ? docks.left.size : 0;
+  const R = vis("right") ? docks.right.size : 0;
+  const B = vis("bottom") ? docks.bottom.size : 0;
+  const animate = Date.now() - resizedAt.current > 300;
+  const inset = animate ? `left ${DOCK_MS}ms, right ${DOCK_MS}ms, bottom ${DOCK_MS}ms` : "none";
+
+  /** react-dock props: docked edges on desktop, slide-over drawers below 900 px. */
+  const dockProps = (k: DockKey, compactSize: number) =>
+    isCompact
+      ? {
+          isVisible: compactPanel === k,
+          size: compactSize,
+          dimMode: "opaque" as const,
+          onVisibleChange: (v: boolean) => { if (!v) setCompactPanel("center"); },
+          zIndex: 100,
+        }
+      : {
+          isVisible: docks[k].visible,
+          size: docks[k].size,
+          dimMode: "none" as const,
+          onSizeChange: (s: number) => resizeDock(k, s),
+          zIndex: 50,
+        };
+  const dockStyle = (border: "borderLeft" | "borderRight" | "borderTop"): React.CSSProperties => ({
+    background: "#f8f9fa",
+    [border]: "1px solid #dee2e6",
+    boxShadow: isCompact ? "0 0 12px rgba(0,0,0,.25)" : "none",
+  });
+
+  const explorer = (
+    <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
+  );
+
   return (
     <div
       style={{ width: "100vw", height: "100vh", position: "relative", overflow: "hidden" }}
       data-testid="workbench-root"
       aria-label="Aaron workbench"
     >
-      {/* ── Menu bar + block library ribbon ─────────────────────────── */}
+      {/* ── Menu bar + ribbon ───────────────────────────────────────── */}
       <div
         style={{ position: "absolute", top: 0, left: 0, right: 0, height: TOP_BAR_HEIGHT, background: "#f1f3f5", borderBottom: "1px solid #dee2e6", display: "flex", flexDirection: "column" }}
         data-testid="top-bar"
       >
-        <Group gap="xs" px={6} style={{ height: 30 }} wrap="nowrap">
+        <Group gap="xs" px={6} style={{ height: 30, flexShrink: 0 }} wrap="nowrap">
           <ProjectMenus
             project={project}
             recent={recent}
@@ -587,12 +825,15 @@ export function AaronWorkbench(): ReactElement {
           </Text>
         </Group>
         <Ribbon
-          paletteSearch={paletteSearch}
-          setPaletteSearch={setPaletteSearch}
-          setPaletteFocusIdx={setPaletteFocusIdx}
-          filteredPalette={filteredPalette}
-          paletteFocusIdx={paletteFocusIdx}
-          enabled={activePath !== null && kindOfPath(activePath) === "model"}
+          tab={ribbonTab}
+          onTab={setRibbonTab}
+          modelOpen={modelShown}
+          onInsert={(kind) => activeEditor()?.insertBlock(kind)}
+          code={codeTab}
+          docks={{ left: docks.left.visible, right: docks.right.visible, bottom: docks.bottom.visible }}
+          onToggleDock={toggleDock}
+          onResetLayout={resetLayout}
+          block={blockTab}
         />
       </div>
       <NameModal prompt={namePrompt} onClose={() => setNamePrompt(null)} />
@@ -643,175 +884,199 @@ export function AaronWorkbench(): ReactElement {
       )}
 
       {/* ── Left dock — Project Explorer ────────────────────────────── */}
-      {showLeft && (
-        isCompact ? (
-          <div
-            style={{ position: "absolute", inset: 0, bottom: 40, background: "#f8f9fa", overflowY: "auto", zIndex: 10 }}
-            data-testid="left-panel-compact"
-          >
-            <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
-          </div>
-        ) : (
-        <Dock
-          position="left"
-          isVisible
-          fluid
-          size={leftSize}
-          dimMode="none"
-          onSizeChange={handleLeftSize}
-          dockStyle={{
-            background: "#f8f9fa",
-            borderRight: "1px solid #dee2e6",
-            overflowY: "auto",
-          }}
+      <Dock position="left" fluid duration={DOCK_MS} dockStyle={dockStyle("borderRight")} dimStyle={DIM} {...dockProps("left", 0.85)}>
+        <DockHeader title="Explorer" dock="left" onHide={isCompact ? () => setCompactPanel("center") : () => toggleDock("left")} />
+        {explorer}
+      </Dock>
+
+      {/* ── Center — tabbed documents ───────────────────────────────── */}
+      <div
+        style={{
+          position: "absolute",
+          left: `${L * 100}%`,
+          right: `${R * 100}%`,
+          top: 0,
+          bottom: isCompact ? 40 : `${B * 100}%`,
+          transition: inset,
+        }}
+        data-testid="center-area"
+        role="region"
+        aria-label="Diagram editor"
+      >
+        <Tabs
+          value={centerTab}
+          onChange={(v) => { if (v === C_PREVIEW) setCenterTab(v); else if (v) openDoc(v); }}
+          style={{ height: "100%", display: "flex", flexDirection: "column" }}
         >
-          <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
-        </Dock>
-        )
-      )}
-
-      {/* ── Center — Tabbed diagrams ────────────────────────────────── */}
-      {showCenter && (
-        <div
-          style={{
-            position: "absolute",
-            left: isCompact ? 0 : `${leftSize * 100}%`,
-            right: isCompact ? 0 : `${rightSize * 100}%`,
-            top: 0,
-            bottom: isCompact ? 40 : 0,
-          }}
-          data-testid="center-area"
-          role="region"
-          aria-label="Diagram editor"
-        >
-          <Tabs
-            value={activeTab}
-            onChange={setActiveTab}
-            style={{ height: "100%", display: "flex", flexDirection: "column" }}
-          >
-            <Tabs.List>
-              <Tabs.Tab
-                value="diagram"
-                data-testid="tab-diagram"
-                aria-label="Diagram tab"
-              >
-                {activeKind === "model" || !activePath ? "Diagram" : activePath.split("/").pop()}
-              </Tabs.Tab>
-              <Tabs.Tab
-                value="c-preview"
-                data-testid="tab-c-preview"
-                aria-label="C preview tab"
-              >
-                C Preview
-              </Tabs.Tab>
-            </Tabs.List>
-
-            <Tabs.Panel value="diagram" style={{ flex: 1, minHeight: 0 }}>
-              {activePath && activeKind === "model" ? (
-                <ReactFlowProvider key={`${loadGen}:${activePath}`}>
-                  <FlowEditor
-                    diagramRef={diagramRef}
-                    path={activePath}
-                    initialModel={parseModelFile(project.contents[activePath])}
-                    onChange={handleDiagramChange}
-                    onInteract={handleInteract}
-                    onSelect={setSelectedBlock}
-                    simState={simState}
-                  />
-                </ReactFlowProvider>
-              ) : activePath && activeKind ? (
-                <FileTextEditor
-                  key={`${loadGen}:${activePath}`}
-                  path={activePath}
-                  kind={activeKind}
-                  text={project.contents[activePath]}
-                  onApply={(text) => commit(updateFile(flushed(), activePath, text))}
-                />
-              ) : (
-                <Text size="sm" c="dimmed" p="md" data-testid="no-file-open">
-                  No file open. Add one with Add to Project.
-                </Text>
-              )}
-            </Tabs.Panel>
-
-            <Tabs.Panel
-              value="c-preview"
-              style={{ flex: 1, overflow: "auto", padding: "1rem" }}
-              data-testid="c-preview-panel"
-            >
-              <Stack gap="xs">
-                <Group>
-                  <Button
-                    size="xs"
-                    data-testid="download-bundle-btn"
-                    aria-label="Download C generation bundle"
-                    onClick={handleDownload}
-                    disabled={!generated?.ok}
-                  >
-                    Download Bundle
-                  </Button>
-                </Group>
-                <Text
-                  ff="monospace"
-                  size="xs"
-                  component="pre"
-                  style={{ margin: 0 }}
-                  data-testid="c-preview-text"
-                  aria-label="Generated C source preview"
+          <Tabs.List style={{ flexWrap: "nowrap", overflowX: "auto", overflowY: "hidden" }}>
+            {tabs.open.map((path) => {
+              const kind = kindOfPath(path);
+              const dirty = false;
+              return (
+                <Tabs.Tab
+                  key={path}
+                  value={path}
+                  data-testid={path === lastModel ? "tab-diagram" : `doc-tab-${path}`}
+                  data-doc-path={path}
+                  aria-label={`${kind ? KIND_INFO[kind].noun : "File"} ${path}`}
+                  title={path}
+                  onAuxClick={(e) => { if (e.button === 1) closeTab(path); }}
+                  rightSection={
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      aria-label={`Close ${path}`}
+                      data-testid={`doc-close-${path}`}
+                      onClick={(e) => { e.stopPropagation(); closeTab(path); }}
+                      style={{ padding: "0 3px", borderRadius: 3, color: "#868e96", cursor: "pointer" }}
+                    >
+                      {dirty ? "●" : "×"}
+                    </span>
+                  }
                 >
-                  {generated === null
-                    ? C_PREVIEW_PLACEHOLDER
-                    : generated.ok
-                      ? `/* ===== ${generated.functionName}.h ===== */\n${generated.header}\n/* ===== ${generated.functionName}.c ===== */\n${generated.source}`
-                      : `/* Generation failed: ${generated.error} */`}
-                </Text>
-              </Stack>
-            </Tabs.Panel>
-          </Tabs>
-        </div>
-      )}
+                  <span aria-hidden="true" style={{ color: "#868e96", marginRight: 4 }}>{kind ? KIND_ICON[kind] : "?"}</span>
+                  {path.split("/").pop()}
+                </Tabs.Tab>
+              );
+            })}
+            <Tabs.Tab value={C_PREVIEW} data-testid="tab-c-preview" aria-label="C preview tab" ml="auto">
+              C Preview
+            </Tabs.Tab>
+          </Tabs.List>
 
-      {/* ── Right dock — Inspector ──────────────────────────────────── */}
-      {showRight && (
-        isCompact ? (
-          <div
-            style={{ position: "absolute", inset: 0, bottom: 40, background: "#f8f9fa", overflowY: "auto", zIndex: 10 }}
+          {tabs.open.length === 0 && centerTab !== C_PREVIEW && (
+            <Text size="sm" c="dimmed" p="md" data-testid="no-file-open">
+              No file open. Open one from the Explorer, or add one with Add to Project.
+            </Text>
+          )}
+
+          {tabs.open.map((path) => {
+            const kind = kindOfPath(path);
+            const text = project.contents[path];
+            if (text === undefined || !kind) return null;
+            return (
+              <Tabs.Panel key={`${loadGen}:${path}`} value={path} style={{ flex: 1, minHeight: 0, position: "relative" }}>
+                {kind === "model" ? (
+                  <ReactFlowProvider>
+                    <FlowEditor
+                      editors={editorsRef.current}
+                      path={path}
+                      active={centerTab === path}
+                      initialModel={parseModelFile(text)}
+                      onChange={handleDiagramChange}
+                      onInteract={handleInteract}
+                      onSelect={setSelectedBlock}
+                      linked={implemented(path)}
+                    />
+                  </ReactFlowProvider>
+                ) : (
+                  <DocFrame path={path} kind={kind} text={text} onSave={(t) => saveDoc(path, t)}>
+                    {() =>
+                      kind === "dictionary" ? (
+                        <DictionaryEditor path={path} text={text} project={project} onSave={(t) => saveDoc(path, t)} onReveal={revealBlock} />
+                      ) : kind === "test" ? (
+                        <TestHarnessEditor
+                          path={path}
+                          text={text}
+                          project={project}
+                          latest={flushed}
+                          onSave={(t) => saveDoc(path, t)}
+                          results={testResults[path] ?? {}}
+                          onResults={(r) => { setTestResults((all) => ({ ...all, [path]: r })); showDock("bottom"); setBottomTab("test-manager"); }}
+                          focusCase={focusCase?.path === path ? focusCase.id : null}
+                          linkedReqs={reqsByCase(project, path)}
+                        />
+                      ) : kind === "requirement" ? (
+                        <RequirementsEditor
+                          path={path}
+                          text={text}
+                          project={project}
+                          onSave={(t) => saveDoc(path, t)}
+                          pick={pick}
+                          results={testResults}
+                          onRevealBlock={revealBlock}
+                          onOpenCase={(test, id) => { openFile(test); setFocusCase({ path: test, id }); }}
+                        />
+                      ) : (
+                        <FileTextEditor path={path} kind={kind} text={text} onApply={(t) => saveDoc(path, t)} />
+                      )
+                    }
+                  </DocFrame>
+                )}
+              </Tabs.Panel>
+            );
+          })}
+
+          <Tabs.Panel
+            value={C_PREVIEW}
+            style={{ flex: 1, overflow: "auto", padding: "1rem" }}
+            data-testid="c-preview-panel"
           >
-            {rightPanel}
-          </div>
-        ) : (
-        <Dock
-          position="right"
-          isVisible
-          fluid
-          size={rightSize}
-          dimMode="none"
-          onSizeChange={handleRightSize}
-          dockStyle={{
-            background: "#f8f9fa",
-            borderLeft: "1px solid #dee2e6",
-            overflowY: "auto",
-          }}
-        >
-          {rightPanel}
-        </Dock>
-        )
-      )}
+            <Stack gap="xs">
+              <Group>
+                <Button
+                  size="xs"
+                  data-testid="download-bundle-btn"
+                  aria-label="Download C generation bundle"
+                  onClick={handleDownload}
+                  disabled={!generated?.ok}
+                >
+                  Download Bundle
+                </Button>
+              </Group>
+              <Text
+                ff="monospace"
+                size="xs"
+                component="pre"
+                style={{ margin: 0 }}
+                data-testid="c-preview-text"
+                aria-label="Generated C source preview"
+              >
+                {generated === null
+                  ? C_PREVIEW_PLACEHOLDER
+                  : generated.ok
+                    ? `/* ===== ${generated.functionName}.h ===== */\n${generated.header}\n/* ===== ${generated.functionName}.c ===== */\n${generated.source}`
+                    : `/* Generation failed: ${generated.error} */`}
+              </Text>
+            </Stack>
+          </Tabs.Panel>
+        </Tabs>
 
-      {/* ── Bottom dock — Scope / Diagnostics / Sim controls ────────── */}
-      {showBottom && (
+        {/* Edge handles to bring back hidden docks */}
+        {!isCompact && (["left", "right", "bottom"] as DockKey[]).filter((k) => !docks[k].visible).map((k) => (
+          <button
+            key={k}
+            onClick={() => showDock(k)}
+            data-testid={`dock-reveal-${k}`}
+            aria-label={`Show ${DOCK_TITLE[k]}`}
+            title={`Show ${DOCK_TITLE[k]} (Ctrl+Alt+${k === "left" ? 1 : k === "right" ? 2 : 3})`}
+            style={REVEAL[k]}
+          >
+            {k === "left" ? "›" : k === "right" ? "‹" : "︿"}
+          </button>
+        ))}
+      </div>
+
+      {/* ── Right dock — Properties ─────────────────────────────────── */}
+      <Dock position="right" fluid duration={DOCK_MS} dockStyle={dockStyle("borderLeft")} dimStyle={DIM} {...dockProps("right", 0.85)}>
+        <DockHeader title="Properties" dock="right" onHide={isCompact ? () => setCompactPanel("center") : () => toggleDock("right")} />
+        <PropertiesPanel block={shownBlock} dictNames={Object.fromEntries(dictEntries.map(({ entry }) => [entry.id, entry.name]))}
+          reqs={shownBlock && activePath ? reqsOfBlock(project, activePath, shownBlock.id) : []}
+        />
+      </Dock>
+
+      {/* ── Bottom dock — Simulation, Scope, Diagnostics, Test Manager ─ */}
+      <Dock
+        position="bottom"
+        fluid
+        duration={DOCK_MS}
+        dimStyle={DIM}
+        {...dockProps("bottom", 0.6)}
+        // Spans only the gap between the side docks (react-dock leaves left/width to dockStyle).
+        dockStyle={{ ...dockStyle("borderTop"), left: `${L * 100}%`, width: `${(1 - L - R) * 100}%` }}
+      >
         <div
-          style={{
-            position: "absolute",
-            bottom: isCompact ? 40 : 0,
-            left: isCompact ? 0 : `${leftSize * 100}%`,
-            right: isCompact ? 0 : `${rightSize * 100}%`,
-            height: 220,
-            background: "#f8f9fa",
-            borderTop: "1px solid #dee2e6",
-            display: "flex",
-            flexDirection: "column",
-          }}
+          style={{ height: "100%", display: "flex", flexDirection: "column" }}
           data-testid="bottom-panel"
           role="region"
           aria-label="Scope, diagnostics and simulation controls"
@@ -833,124 +1098,86 @@ export function AaronWorkbench(): ReactElement {
               Simulation
             </Text>
             <Tooltip label="Step one tick (tick 0 → 1 → …)">
-              <Button
-                size="xs"
-                variant="light"
-                data-testid="sim-step-btn"
-                aria-label="Step simulation one tick"
-                onClick={handleSimStep}
-              >
+              <Button size="xs" variant="light" data-testid="sim-step-btn" aria-label="Step simulation one tick" onClick={handleSimStep}>
                 Step
               </Button>
             </Tooltip>
             <Tooltip label="Run simulation continuously">
-              <Button
-                size="xs"
-                variant="light"
-                color="green"
-                data-testid="sim-run-btn"
-                aria-label="Run simulation"
-                onClick={handleSimRun}
-                disabled={simState.running}
-              >
+              <Button size="xs" variant="light" color="green" data-testid="sim-run-btn" aria-label="Run simulation" onClick={handleSimRun} disabled={simState.running}>
                 Run
               </Button>
             </Tooltip>
             <Tooltip label="Pause simulation">
-              <Button
-                size="xs"
-                variant="light"
-                color="yellow"
-                data-testid="sim-pause-btn"
-                aria-label="Pause simulation"
-                onClick={handleSimPause}
-                disabled={!simState.running}
-              >
+              <Button size="xs" variant="light" color="yellow" data-testid="sim-pause-btn" aria-label="Pause simulation" onClick={handleSimPause} disabled={!simState.running}>
                 Pause
               </Button>
             </Tooltip>
             <Tooltip label="Reset to tick 0">
-              <Button
-                size="xs"
-                variant="light"
-                color="red"
-                data-testid="sim-reset-btn"
-                aria-label="Reset simulation to tick 0"
-                onClick={handleSimReset}
-              >
+              <Button size="xs" variant="light" color="red" data-testid="sim-reset-btn" aria-label="Reset simulation to tick 0" onClick={handleSimReset}>
                 Reset
               </Button>
             </Tooltip>
-            <Text
-              size="xs"
-              c="dimmed"
-              data-testid="sim-tick-label"
-              aria-label={`Simulation tick: ${simState.tick}`}
-            >
+            <Text size="xs" c="dimmed" data-testid="sim-tick-label" aria-label={`Simulation tick: ${simState.tick}`}>
               Tick: {simState.tick}
               {simState.running ? " ▶" : simState.paused ? " ⏸" : ""}
             </Text>
+            <ActionIcon
+              size="sm"
+              variant="subtle"
+              color="gray"
+              ml="auto"
+              onClick={isCompact ? () => setCompactPanel("center") : () => toggleDock("bottom")}
+              aria-label="Hide simulation and tests panel"
+              data-testid="dock-hide-bottom"
+            >
+              ﹀
+            </ActionIcon>
           </div>
 
-          {/* Tabs: Scope / Diagnostics */}
+          {/* Tabs: Scope / Diagnostics / Test Manager */}
           <Tabs
             value={bottomTab}
             onChange={setBottomTab}
             style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
           >
             <Tabs.List>
-              <Tabs.Tab
-                value="scope"
-                data-testid="bottom-tab-scope"
-                aria-label="Scope panel"
-                id="bottom-panel-first-focusable"
-              >
+              <Tabs.Tab value="scope" data-testid="bottom-tab-scope" aria-label="Scope panel" id="bottom-panel-first-focusable">
                 Scope
               </Tabs.Tab>
-              <Tabs.Tab
-                value="diagnostics"
-                data-testid="bottom-tab-diagnostics"
-                aria-label="Diagnostics panel"
-              >
+              <Tabs.Tab value="diagnostics" data-testid="bottom-tab-diagnostics" aria-label="Diagnostics panel">
                 Diagnostics
               </Tabs.Tab>
-              <Tabs.Tab
-                value="test-manager"
-                data-testid="bottom-tab-test-manager"
-                aria-label="Test manager panel"
-              >
+              <Tabs.Tab value="test-manager" data-testid="bottom-tab-test-manager" aria-label="Test manager panel">
                 Test Manager
               </Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value="scope" style={{ flex: 1, overflow: "auto", padding: 8 }}>
               <ScopePanel />
             </Tabs.Panel>
-            <Tabs.Panel
-              value="diagnostics"
-              style={{ flex: 1, overflow: "auto", padding: 8 }}
-            >
-              {/* DiagnosticsPanel is rendered inside FlowEditor via shared state;
-                  here we show a placeholder until the diagram area injects diagnostics. */}
+            <Tabs.Panel value="diagnostics" style={{ flex: 1, overflow: "auto", padding: 8 }}>
               <DiagnosticsPanelPlaceholder />
             </Tabs.Panel>
-            <Tabs.Panel
-              value="test-manager"
-              style={{ flex: 1, overflow: "auto", padding: 8 }}
-            >
-              <Text size="xs" c="dimmed">
-                Test Manager — author test cases and run them against MIL and compiled-C.
-              </Text>
+            <Tabs.Panel value="test-manager" style={{ flex: 1, overflow: "auto", padding: 8 }}>
+              <TestManagerResults
+                results={testResults}
+                onOpen={(path, id) => { openFile(path); setFocusCase({ path, id }); }}
+                onClear={() => setTestResults({})}
+              />
             </Tabs.Panel>
           </Tabs>
         </div>
-      )}
+      </Dock>
 
       {/* ── Hidden status elements (P0 compat + test helpers) ────────── */}
       <div
         id="p0-layout-status"
         data-testid="layout-status"
-        data-left-size={String(leftSize)}
-        data-right-size={String(rightSize)}
+        data-left-size={String(docks.left.size)}
+        data-right-size={String(docks.right.size)}
+        data-bottom-size={String(docks.bottom.size)}
+        data-left-visible={String(docks.left.visible)}
+        data-right-visible={String(docks.right.visible)}
+        data-bottom-visible={String(docks.bottom.visible)}
         data-interact-count={String(interactCount)}
         style={{ display: "none" }}
         aria-hidden="true"
@@ -970,175 +1197,126 @@ export function AaronWorkbench(): ReactElement {
   );
 }
 
-const TOP_BAR_HEIGHT = 74;
+/** Menu row (30 px) + ribbon tab strip and one row of controls. */
+const TOP_BAR_HEIGHT = 112;
 
-// ─── Ribbon: block library ─────────────────────────────────────────────────
+const DIM: React.CSSProperties = { background: "rgba(0, 0, 0, 0.25)" };
 
-interface RibbonProps {
-  paletteSearch: string;
-  setPaletteSearch: (v: string) => void;
-  setPaletteFocusIdx: (fn: (i: number) => number) => void;
-  filteredPalette: BlockKind[];
-  paletteFocusIdx: number;
-  /** Blocks can only be inserted while a model is open. */
-  enabled: boolean;
-}
+const DOCK_TITLE: Record<DockKey, string> = { left: "Explorer", right: "Properties", bottom: "Simulation & tests" };
 
-function Ribbon({
-  paletteSearch, setPaletteSearch, setPaletteFocusIdx, filteredPalette, paletteFocusIdx, enabled,
-}: RibbonProps): ReactElement {
+const REVEAL_BASE: React.CSSProperties = {
+  position: "absolute", zIndex: 20, border: "1px solid #ced4da", background: "#f1f3f5", color: "#495057",
+  cursor: "pointer", fontSize: 12, padding: 0,
+};
+const REVEAL: Record<DockKey, React.CSSProperties> = {
+  left: { ...REVEAL_BASE, left: 0, top: "45%", width: 14, height: 48, borderRadius: "0 4px 4px 0" },
+  right: { ...REVEAL_BASE, right: 0, top: "45%", width: 14, height: 48, borderRadius: "4px 0 0 4px" },
+  bottom: { ...REVEAL_BASE, bottom: 0, left: "45%", width: 48, height: 14, borderRadius: "4px 4px 0 0" },
+};
+
+/** Title strip of a side dock with a hide button. */
+function DockHeader({ title, dock, onHide }: { title: string; dock: DockKey; onHide(): void }): ReactElement {
   return (
-    <Group
-      gap={6}
-      px={6}
-      wrap="nowrap"
-      style={{ flex: 1, overflowX: "auto", opacity: enabled ? 1 : 0.5 }}
-      data-testid="block-ribbon"
-      role="toolbar"
-      aria-label="Block library"
-    >
-      <Text size="xs" fw={700} style={{ whiteSpace: "nowrap" }}>Library</Text>
-      <TextInput
-        size="xs"
-        placeholder="Search blocks…"
-        value={paletteSearch}
-        onChange={(e) => {
-          setPaletteSearch(e.currentTarget.value);
-          setPaletteFocusIdx(() => 0);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "ArrowDown" || e.key === "ArrowRight") { e.preventDefault(); setPaletteFocusIdx((i) => Math.min(i + 1, filteredPalette.length - 1)); }
-          else if (e.key === "ArrowUp" || e.key === "ArrowLeft") { e.preventDefault(); setPaletteFocusIdx((i) => Math.max(i - 1, 0)); }
-        }}
-        data-testid="block-search-input"
-        aria-label="Search blocks"
-        id="palette-search"
-        style={{ width: 140, flexShrink: 0 }}
-      />
-      <div role="listbox" aria-orientation="horizontal" aria-label="Block palette" data-testid="block-palette" style={{ display: "flex", gap: 4 }}>
-        {filteredPalette.map((kind, idx) => {
-          const cat = BLOCK_SPECS[kind].category;
-          const first = idx === 0 || BLOCK_SPECS[filteredPalette[idx - 1]].category !== cat;
-          return (
-            <React.Fragment key={kind}>
-              {first && (
-                <Text size="xs" c="dimmed" fw={600} aria-hidden="true" style={{ whiteSpace: "nowrap", alignSelf: "center", marginLeft: idx ? 8 : 0 }}>
-                  {cat}
-                </Text>
-              )}
-              <PaletteButton kind={kind} disabled={!enabled} focused={idx === paletteFocusIdx && paletteSearch.length > 0} data-testid={`palette-btn-${kind}`} />
-            </React.Fragment>
-          );
-        })}
-      </div>
+    <Group justify="space-between" px="xs" py={2} style={{ borderBottom: "1px solid #dee2e6", background: "#f1f3f5" }} wrap="nowrap">
+      <Text size="xs" fw={700} tt="uppercase" c="dimmed">{title}</Text>
+      <ActionIcon size="sm" variant="subtle" color="gray" onClick={onHide} aria-label={`Hide ${title}`} data-testid={`dock-hide-${dock}`}>
+        {dock === "left" ? "‹" : "›"}
+      </ActionIcon>
     </Group>
   );
 }
 
-// ─── Right panel content ───────────────────────────────────────────────────
+// ─── Properties dock (read-only detail of the selection) ───────────────────
 
-interface RightPanelContentProps {
-  interactCount: number;
-  onInteract: () => void;
-  onGenerate: () => void;
-  onShowPreview: () => void;
-  compiler: ReactElement;
-  generated: GenerateResult | null;
-  inspector: ReactElement | null;
-}
-
-function RightPanelContent({
-  interactCount, onInteract, onGenerate, onShowPreview, compiler, generated, inspector,
-}: RightPanelContentProps): ReactElement {
+/** Bottom-dock Test Manager: last MIL results of every suite run this session. */
+function TestManagerResults({ results, onOpen, onClear }: {
+  results: Record<string, Record<string, CaseResult>>;
+  onOpen(path: string, caseId: string): void;
+  onClear(): void;
+}): ReactElement {
+  const rows = Object.entries(results).flatMap(([path, cases]) => Object.values(cases).map((c) => ({ path, c })));
+  if (rows.length === 0)
+    return (
+      <Text size="xs" c="dimmed" data-testid="test-manager-empty">
+        No results yet. Open a .test file and press Run all (MIL, in the browser). SIL runs the compiled C from the CLI:
+        <code> aaron test &lt;cli-project.json&gt; --backend native</code>
+      </Text>
+    );
+  const pass = rows.filter((r) => r.c.verdict === "pass").length;
   return (
-    <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector and dictionary">
-      <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>Inspector</Text>
-      {inspector ?? (
-        <Text size="xs" c="dimmed" data-testid="inspector-hint">
-          Select a block on the canvas to inspect its properties.
-        </Text>
-      )}
-      {compiler}
-      <Button size="xs" data-testid="run-generate-btn" onClick={onGenerate} aria-label="Generate C source">Generate C</Button>
-      {generated && (
-        <Text size="xs" c={generated.ok ? "green" : "red"} data-testid="generate-status" role="status">
-          {generated.ok ? `✓ Generated ${generated.functionName}.c / .h ` : `✗ ${generated.error}`}
-          {generated.ok && (
-            <Button size="compact-xs" variant="subtle" onClick={onShowPreview} data-testid="open-c-preview-btn">
-              Open C Preview
-            </Button>
-          )}
-        </Text>
-      )}
-      <Button size="xs" variant="outline" data-testid="interact-btn" onClick={onInteract} aria-label="Interact">Interact</Button>
-      <Text size="xs" data-testid="last-interact-label" aria-label={`Interaction count: ${interactCount}`}>Count: {interactCount}</Text>
+    <Stack gap={4} data-testid="test-manager-results">
+      <Group gap="xs">
+        <Badge color={pass === rows.length ? "green" : "red"}>{pass}/{rows.length} passed</Badge>
+        <Button size="compact-xs" variant="subtle" onClick={onClear}>Clear</Button>
+      </Group>
+      <Table fz="xs" withTableBorder verticalSpacing={2} highlightOnHover>
+        <Table.Thead>
+          <Table.Tr><Table.Th>Suite</Table.Th><Table.Th>Case</Table.Th><Table.Th>Verdict</Table.Th><Table.Th>First failing tick</Table.Th><Table.Th>Assessed</Table.Th></Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {rows.map(({ path, c }) => (
+            <Table.Tr key={path + c.case_id} style={{ cursor: "pointer" }} onClick={() => onOpen(path, c.case_id)} data-testid={`tm-row-${c.case_id}`}>
+              <Table.Td>{path.split("/").pop()}</Table.Td>
+              <Table.Td>{c.case_id}</Table.Td>
+              <Table.Td><Badge size="xs" color={c.verdict === "pass" ? "green" : c.verdict === "unassessed" ? "gray" : "red"}>{c.verdict}</Badge></Table.Td>
+              <Table.Td>{c.first_failing_tick ?? "—"}</Table.Td>
+              <Table.Td>{c.assessed}</Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
     </Stack>
   );
 }
 
-// ─── Palette button ────────────────────────────────────────────────────────
-
-interface PaletteButtonProps {
-  kind: BlockKind;
-  focused?: boolean;
-  disabled?: boolean;
-  "data-testid"?: string;
-}
-
-function PaletteButton({
-  kind,
-  focused,
-  disabled,
-  "data-testid": testId,
-}: PaletteButtonProps): ReactElement {
-  const spec = BLOCK_SPECS[kind];
-
-  // Inserted into the diagram when clicked or activated via Enter
-  function handleInsert() {
-    const api = (window as unknown as { aaronEditor?: AaronEditorAPI }).aaronEditor;
-    if (api) {
-      api.insertBlock(kind, 100 + Math.random() * 200, 100 + Math.random() * 200);
-    }
-  }
-
+function PropertiesPanel({ block, dictNames, reqs, children }: {
+  block: Block | null;
+  dictNames: Record<string, string>;
+  reqs: { id: string; title?: string }[];
+  children?: React.ReactNode;
+}): ReactElement {
+  const spec = block ? BLOCK_SPECS[block.kind] : null;
   return (
-    <button
-      role="option"
-      aria-selected={focused}
-      aria-label={`Insert ${spec.label} block. ${spec.description}. ${spec.typeCue}`}
-      title={`${spec.description} ${spec.typeCue}`}
-      data-testid={testId ?? `palette-btn-${kind}`}
-      data-palette-kind={kind}
-      disabled={disabled}
-      onClick={handleInsert}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          handleInsert();
-        }
-      }}
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        whiteSpace: "nowrap",
-        padding: "2px 8px",
-        border: "1px solid",
-        borderColor: focused ? "#228be6" : "#dee2e6",
-        borderRadius: 4,
-        background: focused ? "#e7f5ff" : "#fff",
-        cursor: disabled ? "not-allowed" : "pointer",
-        fontSize: 11,
-      }}
-    >
-      <span style={{ fontWeight: 600 }}>{spec.label}</span>
-      <span
-        style={{ color: "#868e96", fontSize: 9, fontStyle: "italic" }}
-        aria-hidden="true"
-      >
-        {spec.typeCue}
-      </span>
-    </button>
+    <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector — block properties and requirements">
+      <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>
+        {block ? block.name : "Inspector"}
+      </Text>
+      {block && spec ? (
+        <Stack gap={4} data-testid="properties-block">
+          <Text size="xs"><b>{spec.label}</b> <span style={{ color: "#868e96" }}>· {spec.category} · {block.id}</span></Text>
+          <Text size="xs" c="dimmed">{spec.description}</Text>
+          <Text size="xs" fw={600}>Ports</Text>
+          {block.ports.map((p) => (
+            <Text key={p.id} size="xs" ff="monospace">
+              {p.direction === "in" ? "→" : "←"} {p.name}: {p.signal_type}{p.direct_feedthrough ? "" : " (non-feedthrough)"}
+            </Text>
+          ))}
+          {Object.keys(block.parameters).length > 0 && <Text size="xs" fw={600}>Parameters</Text>}
+          {Object.entries(block.parameters).map(([k, v]) => (
+            <Text key={k} size="xs" ff="monospace">{k} = {JSON.stringify(v)}</Text>
+          ))}
+          {block.kind === "parameter" && !dictNames[String(block.parameters.param_id ?? "")] && (
+            <Text size="xs" c="red" data-testid="properties-missing-entry">
+              ⚠ param_id "{String(block.parameters.param_id ?? "")}" is not a dictionary entry
+            </Text>
+          )}
+          {block.kind === "parameter" && dictNames[String(block.parameters.param_id ?? "")] && (
+            <Text size="xs">Dictionary entry: <b>{dictNames[String(block.parameters.param_id)]}</b></Text>
+          )}
+          <Text size="xs" fw={600}>Requirements</Text>
+          <div data-testid="properties-reqs">
+            {reqs.length === 0 && <Text size="xs" c="dimmed">None linked — link from a .req file.</Text>}
+            {reqs.map((r) => <Text key={r.id} size="xs">• <b>{r.id}</b> {r.title}</Text>)}
+          </div>
+          <Text size="xs" c="dimmed">Edit name and parameters in the Block tab of the ribbon.</Text>
+        </Stack>
+      ) : (
+        <Text size="xs" c="dimmed" data-testid="inspector-hint">
+          Select a block on the canvas to inspect its properties.
+        </Text>
+      )}
+      {children}
+    </Stack>
   );
 }
 
@@ -1202,7 +1380,7 @@ function DiagnosticsPanelPlaceholder(): ReactElement {
 
 const C_PREVIEW_PLACEHOLDER = `\
 /* Generate a function to see its C source here. */
-/* Click "Generate C" in the Inspector panel.    */
+/* Use C Code → Generate C in the ribbon.        */
 `;
 
 // ─── C generation (Rust P1 generator compiled to Wasm) ───────────────────
@@ -1212,44 +1390,27 @@ interface DiagramSnapshot {
   connections: PortConnection[];
 }
 
-/** The open diagram editor: which model file it shows, and its current content. */
+/** A mounted diagram editor: which model file it shows, and its current content. */
 interface DiagramHandle {
   path: string;
   snapshot(): DiagramSnapshot & { layout: ModelFile["layout"] };
   setBlockParams(blockId: string, name: string, parameters: Record<string, unknown>): boolean;
+  setBlockType(blockId: string, group: number, type: ScalarType): boolean;
+  /** Insert at a screen point (default: the visible canvas center). */
+  insertBlock(kind: BlockKind, at?: { x: number; y: number }): InsertBlockResult;
+  selectBlock(blockId: string): void;
 }
 
 type GenerateResult =
   | { ok: true; functionName: string; source: string; header: string }
   | { ok: false; error: string };
 
-type AaronWasm = typeof import("../tests/fixtures/wasm/aaron_wasm.js");
-let wasmModule: Promise<AaronWasm> | null = null;
-
-/** Generate C for `diagram` as function `name`. Loads the Wasm module on first use. */
+/** Generate C for `diagram` as function `name` (Rust P1 generator via Wasm). */
 async function generateC(name: string, diagram: DiagramSnapshot): Promise<GenerateResult> {
-  try {
-    wasmModule ??= import("../tests/fixtures/wasm/aaron_wasm.js").then(async (m) => {
-      await m.default();
-      return m;
-    });
-    const wasm = await wasmModule;
-    const res = JSON.parse(
-      wasm.wasm_generate_p1_bundle(
-        JSON.stringify({
-          protocol_version: "aaron/1.0.0",
-          job_id: `gen-${Date.now()}`,
-          model: { id: "model-1", name, ...diagram },
-        })
-      )
-    );
-    return res.status === "ok"
-      ? { ok: true, functionName: res.function_name, source: res.source, header: res.header }
-      : { ok: false, error: String(res.error) };
-  } catch (e) {
-    wasmModule = null; // allow a retry if loading failed
-    return { ok: false, error: `C generator could not load: ${e}` };
-  }
+  const res = await generateP1({ id: "model-1", name, ...diagram });
+  return res.ok
+    ? { ok: true, functionName: res.function_name, source: res.source, header: res.header }
+    : { ok: false, error: res.error.startsWith("Engine could not load") ? `C generator could not load: ${res.error}` : res.error };
 }
 
 function downloadBlob(filename: string, blob: Blob): void {
@@ -1315,19 +1476,26 @@ interface AaronWorkspaceAPI {
 // ─── Flow diagram (inner component with access to ReactFlow context) ──────
 
 interface FlowEditorProps {
-  diagramRef: React.MutableRefObject<DiagramHandle | null>;
+  /** Registry of mounted editors (the workbench flushes and drives them). */
+  editors: Map<string, DiagramHandle>;
   path: string;
+  /** Whether this editor's tab is shown; only the active editor owns window APIs and shortcuts. */
+  active: boolean;
   initialModel: ModelFile | null;
   /** Called after any change to nodes or edges (autosave). */
   onChange: () => void;
   onInteract: () => void;
   /** The single selected block, or null (drives the property inspector). */
   onSelect: (block: Block | null) => void;
-  simState: SimState;
+  /** Blocks linked to a requirement (badge). */
+  linked: Set<string>;
 }
 
-function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSelect, simState }: FlowEditorProps): ReactElement {
-  const { setViewport, getViewport } = useReactFlow();
+function FlowEditor({ editors, path, active, initialModel, onChange, onInteract, onSelect, linked }: FlowEditorProps): ReactElement {
+  const { setViewport, getViewport, screenToFlowPosition } = useReactFlow();
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const wrapRef = useRef<HTMLDivElement>(null);
 
   // ── Nodes/edges state + refs (always-current for API closures) ───────────
   const [init] = useState(() => modelToFlow(initialModel));
@@ -1345,17 +1513,36 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
       ),
     }),
     setBlockParams: (blockId, name, parameters) => setBlockParams(blockId, name, parameters),
+    insertBlock: (kind, at) => {
+      const r = wrapRef.current?.getBoundingClientRect();
+      const pt = at ?? (r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null);
+      const pos = pt ? screenToFlowPosition(pt) : { x: 150, y: 150 };
+      // Successive center inserts fan out instead of stacking exactly.
+      const k = at ? 0 : nodesRef.current.length % 6;
+      return insertBlock(kind, pos.x - 60 + k * 24, pos.y - 30 + k * 24);
+    },
+    selectBlock: (blockId) => selectBlock(blockId),
+    setBlockType: (blockId, group, type) => setBlockType(blockId, group, type),
   };
-  diagramRef.current = handle;
+  const handleRef = useRef(handle);
+  handleRef.current = handle;
+  editors.set(path, handle);
   useEffect(() => () => {
-    if (diagramRef.current?.path === path) diagramRef.current = null;
-    onSelect(null);
-  }, [diagramRef, path, onSelect]);
+    if (editors.get(path) === handleRef.current) editors.delete(path);
+    if (activeRef.current) onSelect(null);
+  }, [editors, path, onSelect]);
   useEffect(() => {
     onChange();
     reportSelection();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes, edges]);
+  // On activation: publish this editor's diagnostics and selection.
+  useEffect(() => {
+    if (!active) return;
+    runValidation(nodesRef.current, edgesRef.current);
+    reportSelection();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
 
   /** Real ID of `blockId`'s port named `name`. */
   function portIdFor(blockId: string, name: string): string {
@@ -1426,8 +1613,8 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
     const diags = validateDiagram(blocks, conns);
     setDiagnostics(diags);
 
-    // Publish to DOM (bottom panel)
-    const listEl = document.getElementById("diagnostics-list");
+    // Publish to DOM (bottom panel) — only for the editor on screen
+    const listEl = activeRef.current ? document.getElementById("diagnostics-list") : null;
     if (listEl) {
       listEl.innerHTML = "";
       if (diags.length === 0) {
@@ -1759,6 +1946,7 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
   // ── Keyboard shortcuts ───────────────────────────────────────────────────
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (!activeRef.current) return;
       const isMac = navigator.platform.startsWith("Mac");
       const ctrl = isMac ? e.metaKey : e.ctrlKey;
       const t = e.target as HTMLElement | null;
@@ -1838,6 +2026,7 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
       ...n.data,
       highlighted: n.id === highlightedId,
       hasError: errorBlockIds.has(n.id),
+      linked: linked.has(n.id),
     },
   }));
 
@@ -1849,13 +2038,17 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
 
   /** Tell the workbench which single block is selected (same object → no re-render). */
   function reportSelection() {
+    if (!activeRef.current) return;
     const ids = selectedIdsRef.current;
     const n = ids.size === 1 ? nodesRef.current.find((x) => ids.has(x.id)) : undefined;
     onSelect(n ? n.data.block : null);
   }
 
-  // ── Window test API ──────────────────────────────────────────────────────
-  useEffect(() => {
+  // ── Window test API (active editor only) ─────────────────────────────────
+  // Layout effect: registered in the same commit that shows the editor, so a
+  // caller that sees the new project never reaches the previous editor.
+  useLayoutEffect(() => {
+    if (!active) return;
     const editorApi: AaronEditorAPI = {
       insertBlock,
       deleteBlock,
@@ -1914,49 +2107,27 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
       delete win.aaronRunBenchmark;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [diagnostics, connectionError, getViewport]); // nodes/edges read from refs
-
-  // ── Workspace API ─────────────────────────────────────────────────────────
-  useEffect(() => {
-    const wsApi: AaronWorkspaceAPI = {
-      getPanelFocus: () => "center",
-      focusPanel: (panel) => {
-        switch (panel) {
-          case "left":
-            document.getElementById("left-panel-first-focusable")?.focus();
-            break;
-          case "center":
-            document.getElementById("diagram-canvas")?.focus();
-            break;
-          case "right":
-            document.getElementById("inspector-panel-first-focusable")?.focus();
-            break;
-          case "bottom":
-            document.getElementById("bottom-panel-first-focusable")?.focus();
-            break;
-        }
-      },
-      isCompact: () =>
-        window.innerWidth < 900,
-      getSimState: () => simState,
-      simStep: () =>
-        document.querySelector<HTMLButtonElement>('[data-testid="sim-step-btn"]')?.click(),
-      simRun: () =>
-        document.querySelector<HTMLButtonElement>('[data-testid="sim-run-btn"]')?.click(),
-      simPause: () =>
-        document.querySelector<HTMLButtonElement>('[data-testid="sim-pause-btn"]')?.click(),
-      simReset: () =>
-        document.querySelector<HTMLButtonElement>('[data-testid="sim-reset-btn"]')?.click(),
-    };
-    (window as unknown as { aaronWorkspace: AaronWorkspaceAPI }).aaronWorkspace = wsApi;
-    return () => {
-      delete (window as unknown as { aaronWorkspace?: AaronWorkspaceAPI }).aaronWorkspace;
-    };
-  }, [simState]);
+  }, [active, diagnostics, connectionError, getViewport]); // nodes/edges read from refs
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <SetBlockTypeContext.Provider value={setBlockType}>
+      <div
+        ref={wrapRef}
+        style={{ width: "100%", height: "100%" }}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes(BLOCK_DRAG_MIME)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        }}
+        onDrop={(e) => {
+          const kind = e.dataTransfer.getData(BLOCK_DRAG_MIME) as BlockKind;
+          if (!(kind in BLOCK_SPECS)) return;
+          e.preventDefault();
+          const pos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+          insertBlock(kind, pos.x - 60, pos.y - 30);
+        }}
+      >
       <ReactFlow
         nodes={nodesWithState}
         edges={edges}
@@ -1974,12 +2145,13 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
         fitView
         style={{ width: "100%", height: "100%" }}
         aria-label="Block diagram canvas"
-        id="diagram-canvas"
+        id={active ? "diagram-canvas" : undefined}
       >
         <Background />
         <Controls aria-label="Diagram controls" />
         <MiniMap aria-label="Diagram minimap" />
       </ReactFlow>
+      </div>
 
       {/* Connection error toast */}
       {connectionError && (
@@ -1989,7 +2161,7 @@ function FlowEditor({ diagramRef, path, initialModel, onChange, onInteract, onSe
           data-testid="connection-error-toast"
           style={{
             position: "absolute",
-            bottom: 230,
+            bottom: 16,
             left: "50%",
             transform: "translateX(-50%)",
             background: "#c92a2a",

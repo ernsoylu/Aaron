@@ -35,6 +35,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 // ============================================================================
 // Shared result-loading helpers (re-use the per-task test-app pages)
@@ -623,9 +624,10 @@ test.describe("F08 — graph-and-edit (ARN-GRAPH-002, ARN-EDIT-001..003, ARN-BLO
     ];
     for (const kind of kinds) {
       await expect(
-        page.locator(`[data-palette-kind="${kind}"]`),
+        await showPaletteItem(page, kind),
         `palette entry "${kind}" must be present`
       ).toBeVisible();
+      await page.keyboard.press("Escape");
     }
   });
 

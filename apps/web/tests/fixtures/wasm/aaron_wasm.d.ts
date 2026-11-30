@@ -16,6 +16,21 @@ export function wasm_generate_bundle(request_json: string): string;
  */
 export function wasm_generate_p1_bundle(request_json: string): string;
 
+/**
+ * Function interface (inputs, output, calibration parameters) of a model.
+ */
+export function wasm_model_interface(request_json: string): string;
+
+/**
+ * Run a `.test` suite on the MIL interpreter.
+ */
+export function wasm_run_suite(request_json: string): string;
+
+/**
+ * Run one stimulus case on the MIL interpreter and return the output trace.
+ */
+export function wasm_simulate(request_json: string): string;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -23,6 +38,9 @@ export interface InitOutput {
     readonly wasm_engine_version: () => [number, number];
     readonly wasm_generate_bundle: (a: number, b: number) => [number, number];
     readonly wasm_generate_p1_bundle: (a: number, b: number) => [number, number];
+    readonly wasm_model_interface: (a: number, b: number) => [number, number];
+    readonly wasm_run_suite: (a: number, b: number) => [number, number];
+    readonly wasm_simulate: (a: number, b: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

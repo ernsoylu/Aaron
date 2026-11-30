@@ -539,6 +539,129 @@ pub fn run_case_mil(
     }
 }
 
+/// Output trace of one case on the MIL interpreter: fresh state, ZOH
+/// stimuli and calibration events applied before their tick, exactly as in
+/// [`run_case_mil`]. Used to capture baselines and show actual values.
+pub fn simulate_case_mil(
+    graph: &IrGraph,
+    initial_cal: &CalibrationSnapshot,
+    case: &AuthoredCase,
+) -> Result<Vec<SignalValue>, String> {
+    let mut state = SimState::new();
+    let mut cal_values = initial_cal.values.clone();
+    let mut trace = Vec::with_capacity(case.tick_count as usize);
+    for tick in 0..case.tick_count {
+        for event in case.calibration_events.iter().filter(|e| e.tick == tick) {
+            cal_values.extend(event.changes.iter().map(|(k, v)| (k.clone(), *v)));
+        }
+        let cal = CalibrationSnapshot { revision: format!("sim-tick-{tick}"), values: cal_values.clone() };
+        let inputs = build_inputs(&case.stimuli, tick)
+            .map_err(|p| format!("missing initial stimulus for port '{p}' at tick {tick}"))?;
+        trace.push(tick_step(&mut state, graph, &inputs, &cal).map_err(|e| format!("tick {tick}: {e}"))?);
+    }
+    Ok(trace)
+}
+
+/// Typed suite and calibration from a project `.test` document.
+///
+/// Values are typed from the model: stimuli by Inport output port, expectations
+/// by the output signal, calibration (`calibration` object plus the suite's
+/// `initial_calibration`, which wins) and `calibration_events` by the
+/// Parameter blocks' `param_id`. Ticks may be numbers or numeric strings.
+/// Any unknown port/parameter or ill-typed value is an error.
+pub fn suite_from_json(
+    doc: &serde_json::Value,
+    model: &crate::schema::types::Model,
+    graph: &IrGraph,
+    calibration: &serde_json::Value,
+) -> Result<(TestSuite, CalibrationSnapshot), String> {
+    use crate::schema::types::{BlockKind, PortDirection};
+    use serde_json::Value;
+
+    let out_port = |b: &crate::schema::types::Block| {
+        b.ports.iter().find(|p| p.direction == PortDirection::Out).map(|p| (p.id.clone(), p.signal_type))
+    };
+    let inputs: BTreeMap<String, ScalarType> =
+        model.blocks.iter().filter(|b| b.kind == BlockKind::Inport).filter_map(out_port).collect();
+    let params: BTreeMap<String, ScalarType> = model
+        .blocks
+        .iter()
+        .filter(|b| b.kind == BlockKind::Parameter)
+        .filter_map(|b| Some((b.parameters.get("param_id")?.as_str()?.to_string(), out_port(b)?.1)))
+        .collect();
+
+    let num = |v: &Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()));
+    let value = |v: &Value, ty: &ScalarType, what: &str| {
+        SignalValue::from_json(v, ty).map_err(|e| format!("{what}: {e}"))
+    };
+    let samples = |v: &Value, ty: &ScalarType, what: &str| -> Result<Vec<StimulusEntry>, String> {
+        v.as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|e| {
+                let tick = num(&e["tick"]).ok_or_else(|| format!("{what}: sample without a valid tick"))?;
+                Ok(StimulusEntry { tick, value: value(&e["value"], ty, &format!("{what} tick {tick}"))? })
+            })
+            .collect()
+    };
+    let cal_map = |v: &Value, what: &str| -> Result<BTreeMap<StableId, SignalValue>, String> {
+        let mut m = BTreeMap::new();
+        for (k, x) in v.as_object().into_iter().flatten() {
+            let ty = params.get(k).ok_or_else(|| format!("{what}: no Parameter block uses '{k}'"))?;
+            m.insert(k.clone(), value(x, ty, &format!("{what} '{k}'"))?);
+        }
+        Ok(m)
+    };
+
+    let mut cal = cal_map(calibration, "calibration")?;
+    cal.extend(cal_map(&doc["initial_calibration"], "initial_calibration")?);
+    if let Some(missing) = params.keys().find(|k| !cal.contains_key(*k)) {
+        return Err(format!("no calibration value for parameter '{missing}'"));
+    }
+
+    let mut cases = Vec::new();
+    for c in doc["cases"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let id = c["id"].as_str().ok_or("case without an id")?.to_string();
+        let tick_count = num(&c["tick_count"]).ok_or_else(|| format!("case '{id}': invalid tick_count"))?;
+        let mut stimuli = BTreeMap::new();
+        for (port, v) in c["stimuli"].as_object().into_iter().flatten() {
+            let ty = inputs.get(port).ok_or_else(|| format!("case '{id}': stimulus for unknown input port '{port}'"))?;
+            stimuli.insert(port.clone(), samples(v, ty, &format!("case '{id}' input '{port}'"))?);
+        }
+        if let Some(p) = graph.input_port_ids.iter().find(|p| !stimuli.contains_key(*p)) {
+            return Err(format!("case '{id}': no stimulus for input port '{p}'"));
+        }
+        let mut expectations = BTreeMap::new();
+        for (sig, v) in c["expectations"].as_object().into_iter().flatten() {
+            if *sig != graph.output_signal {
+                return Err(format!("case '{id}': expectation for unknown output signal '{sig}'"));
+            }
+            expectations.insert(sig.clone(), samples(v, &graph.output_type, &format!("case '{id}' expected"))?);
+        }
+        let mut calibration_events = Vec::new();
+        for e in c["calibration_events"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let tick = num(&e["tick"]).ok_or_else(|| format!("case '{id}': calibration event without a valid tick"))?;
+            calibration_events.push(CalibrationEvent { tick, changes: cal_map(&e["changes"], &format!("case '{id}' calibration event"))? });
+        }
+        cases.push(AuthoredCase {
+            id,
+            description: c["description"].as_str().unwrap_or("").to_string(),
+            stimuli,
+            calibration_events,
+            expectations,
+            tick_count,
+        });
+    }
+    let suite = TestSuite {
+        id: doc["id"].as_str().unwrap_or("suite").to_string(),
+        description: doc["description"].as_str().unwrap_or("").to_string(),
+        oracle_revision: doc["oracle_revision"].as_str().unwrap_or("1").to_string(),
+        cases,
+    };
+    Ok((suite, CalibrationSnapshot { revision: "authored".into(), values: cal }))
+}
+
 /// Run all cases in a suite against the MIL interpreter.
 ///
 /// Each case receives a fresh `SimState` — this is the primary mechanism for

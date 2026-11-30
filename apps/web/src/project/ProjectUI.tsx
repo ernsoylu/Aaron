@@ -179,8 +179,7 @@ export function CompilerOptionsForm({ project, onChange }: CompilerOptionsProps)
   const { compiler, files } = project.proj;
   const models = files.filter((f) => f.kind === "model");
   return (
-    <Stack gap={4} role="group" aria-label="Compiler options">
-      <Text fw={700} size="sm">Compiler Options</Text>
+    <Group gap="xs" wrap="nowrap" align="flex-end" role="group" aria-label="Compiler options">
       <NativeSelect
         size="xs"
         label="Entry model"
@@ -195,8 +194,9 @@ export function CompilerOptionsForm({ project, onChange }: CompilerOptionsProps)
         value={compiler.function_name}
         onChange={(e) => onChange({ function_name: e.currentTarget.value })}
         data-testid="function-name-input"
+        style={{ width: 140 }}
       />
-    </Stack>
+    </Group>
   );
 }
 

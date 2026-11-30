@@ -19,6 +19,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -236,7 +237,8 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
       );
 
       // Focus the first palette button and press Enter
-      const firstBtn = page.locator("[data-palette-kind]").first();
+      const firstKind = await page.locator("[data-palette-kind]").first().getAttribute("data-palette-kind");
+      const firstBtn = await showPaletteItem(page, firstKind!);
       await firstBtn.focus();
       await page.keyboard.press("Enter");
 
@@ -372,7 +374,7 @@ test.describe("T09 — Accessibility (F15 workspace-accessibility)", () => {
       expect(evidence.leftPanelAriaLabel, "left panel must have aria-label").toBeTruthy();
       expect(evidence.blockNodeAriaLabel, "block node must have aria-label").toBeTruthy();
       expect(evidence.blockNodeRole, "block node must have a role (group)").toBe("group");
-      expect(evidence.paletteRole, "palette must have role=listbox").toBe("listbox");
+      expect(evidence.paletteRole, "palette (category dropdowns) must have role=group").toBe("group");
       expect(evidence.simControlsRole, "sim controls must have role=toolbar").toBe("toolbar");
     }
   );

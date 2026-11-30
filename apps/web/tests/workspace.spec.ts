@@ -18,6 +18,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 const UI_PATH = "/ui/index.html";
 
@@ -273,6 +274,7 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     });
     expect(ok, "diagram wiring must succeed").toBe(true);
 
+    await openCodeTab(page);
     await page.getByTestId("run-generate-btn").click();
     await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");
 
@@ -358,6 +360,7 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     }, ids);
     expect(ok, "u16 wiring must succeed").toBe(true);
 
+    await openCodeTab(page);
     await page.getByTestId("run-generate-btn").click();
     await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");
     await page.getByTestId("open-c-preview-btn").click();
@@ -385,6 +388,7 @@ test.describe("T09 — Workspace layout (ARN-WORK-001)", () => {
     await loadWorkbench(page);
 
     await expect(page.getByTestId("right-panel")).toBeVisible();
+    await openCodeTab(page);
     await expect(page.getByTestId("run-generate-btn")).toBeVisible();
     await expect(page.getByTestId("interact-btn")).toBeVisible();
   });

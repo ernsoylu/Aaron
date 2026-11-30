@@ -28,6 +28,7 @@ export interface BlockNodeData {
   block: Block;
   highlighted?: boolean; // From block search
   hasError?: boolean; // Has at least one error diagnostic
+  linked?: boolean; // Implements at least one requirement
 }
 
 // ---------------------------------------------------------------------------
@@ -60,7 +61,7 @@ export function BlockNode({
   data,
   selected,
 }: NodeProps<BlockNodeData>): React.ReactElement {
-  const { block, highlighted, hasError } = data;
+  const { block, highlighted, hasError, linked } = data;
   const spec = BLOCK_SPECS[block.kind];
   const setBlockType = useContext(SetBlockTypeContext);
   const groups = typeGroups(block.kind);
@@ -99,6 +100,15 @@ export function BlockNode({
       aria-label={`${spec.label} block: ${block.name}. ${spec.typeCue}`}
       role="group"
     >
+      {linked && (
+        <span
+          title="Linked to a requirement"
+          data-testid={`req-badge-${block.id}`}
+          style={{ position: "absolute", top: -8, right: -8, background: "#7048e8", color: "#fff", borderRadius: 8, fontSize: 9, fontWeight: 700, padding: "0 4px", lineHeight: "14px" }}
+        >
+          R
+        </span>
+      )}
       {/* Input handles — left side */}
       {inputPorts.map((port, idx) => (
         <Handle

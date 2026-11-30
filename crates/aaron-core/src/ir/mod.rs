@@ -146,6 +146,27 @@ impl SignalValue {
         }
     }
 
+    /// JSON form (inverse of `from_json`); non-finite floats become the
+    /// strings `"NaN"`, `"Infinity"` and `"-Infinity"`.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let float = |v: f64| {
+            if v.is_finite() { json!(v) }
+            else if v.is_nan() { json!("NaN") }
+            else if v > 0.0 { json!("Infinity") }
+            else { json!("-Infinity") }
+        };
+        match *self {
+            SignalValue::Bool(b) => json!(b),
+            SignalValue::F32(v) => float(v as f64),
+            SignalValue::F64(v) => float(v),
+            int => {
+                let n = int.as_i128().unwrap();
+                if n < 0 { json!(n as i64) } else { json!(n as u64) }
+            }
+        }
+    }
+
     /// Return the Boolean interpretation (non-zero → true).
     pub fn as_bool(&self) -> bool {
         match *self {

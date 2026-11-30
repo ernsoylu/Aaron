@@ -4,6 +4,7 @@
  */
 
 import { test, expect, type Page } from "@playwright/test";
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -38,12 +39,12 @@ test.describe("Project structure", () => {
   test("library blocks live in the top ribbon; the left panel is the project explorer", async ({ page }) => {
     await loadWorkbench(page);
     const ribbon = page.getByTestId("block-ribbon");
-    await expect(ribbon.getByTestId("palette-btn-add")).toBeVisible();
+    await expect(ribbon).toBeVisible();
     await expect(page.getByTestId("left-panel")).toHaveAttribute("aria-label", "Project explorer");
     await expect(page.getByTestId("project-name")).toHaveText("Untitled.proj");
 
     const before = await blockCount(page);
-    await ribbon.getByTestId("palette-btn-add").click();
+    await (await showPaletteItem(page, "add")).click();
     await expect.poll(() => blockCount(page)).toBe(before + 1);
   });
 
@@ -64,19 +65,37 @@ test.describe("Project structure", () => {
     for (const p of ["dictionaries/Signals.dd", "tests/Smoke.test", "requirements/SystemReqs.req"])
       await expect(page.getByTestId(`explorer-file-${p}`)).toBeVisible();
 
-    // The requirements file is open in the JSON editor; bad content is refused.
-    await expect(page.getByTestId("file-editor")).toBeVisible();
+    // Each new file opens in its own tab.
+    await expect(page.locator('[data-doc-path="requirements/SystemReqs.req"]')).toHaveAttribute("aria-selected", "true");
+
+    // The dictionary opens as a grid; bad cells are flagged and not saved.
     await page.getByTestId("explorer-file-dictionaries/Signals.dd").click();
-    const editor = page.getByTestId("file-editor-text");
+    await expect(page.getByTestId("dictionary-editor")).toBeVisible();
+    await page.getByTestId("dd-add").click();
+    await page.getByTestId("dd-name-0").fill("rpm");
+    await page.getByTestId("dd-type-0").selectOption("u16");
+    await page.getByTestId("dd-value-0").fill("70000");
+    await expect(page.getByTestId("dd-status")).toContainText("Not saved");
+    await expect(page.getByTestId("dd-error-0")).toContainText("u16 range");
+    await page.getByTestId("dd-value-0").fill("1500");
+    await expect(page.getByTestId("dd-status")).toHaveText("Saved");
+
+    // The JSON view is the escape hatch; bad content is refused there too.
+    const panel = page.getByTestId("center-area").locator('[role="tabpanel"]:visible');
+    await panel.getByTestId("doc-view-toggle").getByText("JSON").click();
+    const editor = panel.getByTestId("file-editor-text");
+    await expect(editor).toHaveValue(/"rpm"/);
     await editor.fill('{"entries":[{"id":"d1","name":"rpm","signal_type":"u16"}]');
-    await page.getByTestId("file-editor-apply").click();
-    await expect(page.getByTestId("file-editor-error")).toContainText("invalid JSON");
+    await panel.getByTestId("file-editor-apply").click();
+    await expect(panel.getByTestId("file-editor-error")).toContainText("invalid JSON");
     await editor.fill('{"entries":[{"id":"d1","name":"rpm","signal_type":"u17"}]}');
-    await page.getByTestId("file-editor-apply").click();
-    await expect(page.getByTestId("file-editor-error")).toContainText("signal_type");
-    await editor.fill('{"entries":[{"id":"d1","name":"rpm","signal_type":"u16"}]}');
-    await page.getByTestId("file-editor-apply").click();
-    await expect(page.getByTestId("file-editor-status")).toHaveText("Saved");
+    await panel.getByTestId("file-editor-apply").click();
+    await expect(panel.getByTestId("file-editor-error")).toContainText("signal_type");
+    await editor.fill('{"entries":[{"id":"d1","name":"rpm","signal_type":"u16","initial_value":1500}]}');
+    await panel.getByTestId("file-editor-apply").click();
+    await expect(panel.getByTestId("file-editor-status")).toHaveText("Saved");
+    await panel.getByTestId("doc-view-toggle").getByText("Editor").click();
+    await expect(page.getByTestId("dd-name-0")).toHaveValue("rpm");
 
     // Edit the model, then reload: the project, the block and the dictionary persist.
     await page.getByTestId("explorer-file-models/Model.model").click();
@@ -87,7 +106,8 @@ test.describe("Project structure", () => {
     await expect(page.getByTestId("project-name")).toHaveText("Engine_Ctl.proj");
     await expect.poll(() => blockCount(page)).toBe(1);
     await page.getByTestId("explorer-file-dictionaries/Signals.dd").click();
-    await expect(page.getByTestId("file-editor-text")).toHaveValue(/"rpm"/);
+    await expect(page.getByTestId("dd-name-0")).toHaveValue("rpm");
+    await expect(page.getByTestId("dd-value-0")).toHaveValue("1500");
   });
 
   test("export to .zip and open it again; Generate C builds the entry model", async ({ page }) => {
@@ -101,6 +121,7 @@ test.describe("Project structure", () => {
       return ed.connectPorts(a.portMap["out"], out.portMap["in"]).success;
     });
     expect(ok).toBe(true);
+    await openCodeTab(page);
     await page.getByTestId("entry-model-select").selectOption("models/Second.model");
     await page.getByTestId("function-name-input").fill("Passthrough");
 
@@ -155,6 +176,7 @@ test.describe("Project structure", () => {
     expect(conns).toEqual(expect.arrayContaining(model.connections.map((c: unknown) => expect.objectContaining(c as Record<string, unknown>))));
     expect(conns.length).toBe(model.connections.length);
 
+    await openCodeTab(page);
     await page.getByTestId("entry-model-select").selectOption("models/FlagAtBit7.model");
     await page.getByTestId("run-generate-btn").click();
     await expect(page.getByTestId("generate-status")).toContainText("Generated MyFunction");

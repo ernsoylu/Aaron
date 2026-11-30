@@ -209,6 +209,13 @@ export interface DictionaryEntry {
   tunable?: boolean;
   /** C symbol name override. `undefined` means use `name`. */
   c_symbol?: string;
+  /** Data class (Simulink-style): tunable parameter, signal or constant. Default parameter. */
+  class?: "parameter" | "signal" | "constant";
+  /** Design range (raw units); a value outside it is flagged, never clamped. */
+  min?: number;
+  max?: number;
+  /** Free-text description. */
+  description?: string;
 }
 
 // ---------------------------------------------------------------------------

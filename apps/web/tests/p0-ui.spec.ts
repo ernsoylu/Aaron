@@ -30,6 +30,7 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import { openCodeTab, showPaletteItem } from "./ribbon-helpers";
 
 // Path to the Vite-built UI app served by serve.mjs.
 const UI_PATH = '/ui/index.html';
@@ -105,6 +106,7 @@ test.describe('P0 T04 — UI Stack (F04 ui-feasibility)', () => {
       'Mantine TextInput must be visible'
     ).toBeVisible();
 
+    await openCodeTab(page);
     await expect(
       page.getByTestId('interact-btn'),
       'Mantine Button must be visible'
@@ -177,6 +179,7 @@ test.describe('P0 T04 — UI Stack (F04 ui-feasibility)', () => {
     // Trigger a UI interaction that updates dock state (simulates dock resize
     // by changing state without actually dragging, since react-dock requires
     // complex mouse drag).  The viewport must remain unchanged.
+    await openCodeTab(page);
     await page.getByTestId('interact-btn').click();
     await page.getByTestId('run-generate-btn').click();
 
@@ -205,6 +208,7 @@ test.describe('P0 T04 — UI Stack (F04 ui-feasibility)', () => {
     await loadApp(page);
 
     // Interact to record some state.
+    await openCodeTab(page);
     await page.getByTestId('interact-btn').click();
     await page.getByTestId('interact-btn').click();
 
