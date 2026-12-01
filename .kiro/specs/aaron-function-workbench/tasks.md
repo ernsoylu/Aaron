@@ -12,28 +12,28 @@ The commands below are required interfaces for the future scaffold, not commands
 
 ## P0 — Feasibility
 
-- [ ] **T01 — Establish the minimal contracts and scaffold.**
+- [x] **T01 — Establish the minimal contracts and scaffold.**
   - Depends on: nothing.
   - Requirements: ARN-WASM-001, ARN-CGEN-001, ARN-EMIT-002, ARN-TEST-001, ARN-UI-001.
   - Output: proposed Rust/web workspace, versioned schema and generated TypeScript bindings/drift check, fixture IDs, canonical digest contract and minimal C AST/harness interfaces. Define one `i16` nested-subtraction graph plus stable input/output IDs and independent expected value 5 for 10/7/2. Pin Rust and frontend package versions as candidates; record unresolved compiler distribution/runtime choices.
   - Check: `cargo test -p aaron-core schema`; `npm --prefix apps/web run typecheck`; `npm --prefix apps/web run check:schema`.
   - Evidence: F01 serialized round-trip and generated binding consistency. This task defines contracts and creates the scaffold; the first executable compiler experiment is T02.
 
-- [ ] **T02 — Compile and execute the actual generated C vertical slice.**
+- [x] **T02 — Compile and execute the actual generated C vertical slice.**
   - Depends on: T01.
   - Requirements: ARN-WASM-001, ARN-WASM-002, ARN-TOOL-001, ARN-TOOL-002, ARN-CGEN-001, ARN-EMIT-002, ARN-TEST-001.
   - Output: minimal Rust validator/generator and C AST printer, generated source/header/typed harness, Wasm engine worker, compiler worker and separately terminable execution worker. Pin compiler/linker/sysroot/runtime assets and redistribution licenses; compile the emitted bytes with explicit target/flags, execute in each browser and native Clang or GCC. Preserve source, harness and binary digests. Include `_Static_assert` and safe P1 arithmetic boundaries.
   - Check: `cargo test -p aaron-core p0_generate`; `cargo test -p aaron-cli --test p0_native`; `npm --prefix apps/web run test:e2e -- p0-compiler`.
   - Evidence: F01 correct output 5 and an intentionally wrong expectation 1 reported as an assertion failure, not a compile failure. Native/Wasm generated source matches. Record three cold/warm repetitions, browser/hardware versions, download size, timings and peak memory or its unavailable reason. A Rust-only execution or precompiled demo does not satisfy this task.
 
-- [ ] **T03 — Prove worker failure, cache and offline behavior.**
+- [x] **T03 — Prove worker failure, cache and offline behavior.**
   - Depends on: T02.
   - Requirements: ARN-WASM-002, ARN-TOOL-001, ARN-TOOL-002, ARN-TEST-001.
   - Output: versioned message validation, serial job queue, revision checks, cancellation/restart, watchdogs, compile/execution memory budgets, content-verified cache, runtime import allowlist and offline asset loading.
   - Check: `npm --prefix apps/web run test:e2e -- p0-workers p0-offline`; `cargo test -p aaron-cli --test runner_limits`.
   - Evidence: F02/F03 late result rejection, cancellation within 1 s, crash/timeout/resource-limit distinctions, forced looping module, corrupt/wrong-target binary rejection, offline reload, missing asset recovery and successful job after worker replacement. Verify no network/storage capability is exposed to the compiled module. Do not claim compiler fallback from scope ArrayBuffer support.
 
-- [ ] **T04 — Validate the UI stack and close P0.**
+- [x] **T04 — Validate the UI stack and close P0.**
   - Depends on: T02, T03; UI scaffolding can start after T01.
   - Requirements: ARN-UI-001, ARN-WASM-002, ARN-WASM-001, ARN-TOOL-001, ARN-TOOL-002, ARN-CGEN-001, ARN-EMIT-002, ARN-TEST-001.
   - Output: React/Mantine/React Flow/react-dock prototype, committed compatible lockfile, named panel tabs/focus/persistence, reference workload and P0 evidence report. Add test scripts referenced above and CI lanes for both browsers and native compilation.
@@ -42,49 +42,49 @@ The commands below are required interfaces for the future scaffold, not commands
 
 ## P1 — First usable workbench
 
-- [ ] **T05 — Implement the complete P1 semantic engine.**
+- [x] **T05 — Implement the complete P1 semantic engine.**
   - Depends on: P0 gate T04.
   - Requirements: ARN-BLOCK-001, ARN-GRAPH-002, ARN-DIAG-001, ARN-DICT-003, ARN-DICT-004, ARN-SCHED-001, ARN-TIME-001, ARN-SIM-001, ARN-SIM-002, ARN-STATE-001, ARN-FIX-001, ARN-FIX-002, ARN-FIX-003, ARN-EMIT-002.
   - Output: P1 block definitions and help contracts, typed IR, per-port feedthrough validation, stable schedule, reference interpreter, exact scaling and numeric conversions, state/init/commit phases, one-task clock and structured diagnostics. Store the versioned language/timing contract with the core. Reject unsupported constructs on every entry path.
   - Check: `cargo test -p aaron-core p1`; `npm --prefix apps/web run test:e2e -- engine-parity`.
   - Evidence: F05/F08/F10/F11/F13 on native and Wasm; saturating arithmetic, reversed bounds, invalid types/units, tick-zero delay, algebraic cycle versus delayed feedback, stable serialization ordering, manual-base divisibility, off-grid/overflow rejection, reset and two independent instances. Include no-op calibration overlay and valid/invalid atomic batch fixtures.
 
-- [ ] **T06 — Add transactional project and dictionary editing.**
+- [x] **T06 — Add transactional project and dictionary editing.**
   - Depends on: T05.
   - Requirements: ARN-PROJ-001, ARN-PROJ-002, ARN-PROJ-003, ARN-EDIT-003, ARN-DICT-001, ARN-DICT-002, ARN-DICT-003, ARN-DICT-004.
   - Output: versioned archive/unpacked project import/export, canonical JSON, separate layout, IndexedDB transactions, conflict/recovery UI, migration backups, typed dictionary table, raw/physical preview, impact tracking and compound edit history.
   - Check: `cargo test -p aaron-core project`; `npm --prefix apps/web run test:e2e -- persistence dictionary`.
   - Evidence: F07/F10 malformed and oversized archives, traversal, duplicate IDs/entries, unresolved references, newer schema, failed migration, quota failure, second-tab conflict and reopen. Paste 800/750 in either order atomically, reject 800/850 with no writes, undo once to 900/850. Lossless large tick/time serialization and exact physical editing round-trip must pass.
 
-- [ ] **T07 — Complete C interfaces, emission and atomic bundles.**
+- [x] **T07 — Complete C interfaces, emission and atomic bundles.**
   - Depends on: T05, T06.
   - Requirements: ARN-CGEN-001, ARN-CGEN-002, ARN-EMIT-002, ARN-DIAG-001, ARN-STATE-001, ARN-FIX-001, ARN-FIX-002, ARN-FIX-003.
   - Output: interface editor and exact prototype preview, P1 C lowering, source maps, target assumptions, stable manifests, state/scratch size reporting and transactional downloads. Emit scalar pure functions and caller-owned FanLatch structures. Document native pointer and calibration preconditions.
   - Check: `cargo test -p aaron-core codegen`; `cargo test -p aaron-cli --test generated_c`; `npm --prefix apps/web run test:e2e -- generation`.
   - Evidence: F05/F06/F12/F13; compile exported examples under pinned Clang and GCC with strict C11 warnings and host undefined-behavior sanitizer where supported. Match previews to declarations, reject invalid/reserved/colliding symbols, preserve prior bundle on generation failure, and verify layout-only edits preserve source bytes. Track sanitizer/instrumentation configuration separately.
 
-- [ ] **T08 — Implement harness lifecycle, oracle verdicts and trace transport.**
+- [x] **T08 — Implement harness lifecycle, oracle verdicts and trace transport.**
   - Depends on: T06, T07.
   - Requirements: ARN-TEST-001, ARN-TEST-002, ARN-TEST-003, ARN-TEST-004, ARN-TEST-005, ARN-TRACE-001, ARN-DICT-001, ARN-SIM-002, ARN-SCOPE-002, ARN-STATE-001, ARN-FIX-001, ARN-FIX-002, ARN-FIX-003.
   - Output: typed harness descriptor/driver, separate authored suites, CSV/JSON import preview/validation, sparse stimulus hold, fresh per-case state, calibration timelines, binary/result caching, backend/oracle comparison and bounded scope chunks with backpressure.
   - Check: `cargo test -p aaron-core harness`; `npm --prefix apps/web run test:e2e -- test-manager scope`.
   - Evidence: F03/F09/F10/F12/F13/F14. Missing expectations remain Unassessed; empty harness has No-cases; signatures retain expectations with Needs-repair bindings. Runtime calibration changes rerun without recompilation; harness/target/flag changes recompile. A paused update records the next unprocessed tick and replays identically. Both deliberate oracle error and C-source mutation are detected independently.
 
-- [ ] **T09 — Complete the accessible learner/engineer workspace.**
+- [x] **T09 — Complete the accessible learner/engineer workspace.**
   - Depends on: T06, T07, T08.
   - Requirements: ARN-EDIT-001, ARN-EDIT-002, ARN-EDIT-003, ARN-BLOCK-001, ARN-GRAPH-002, ARN-CGEN-002, ARN-SCOPE-002, ARN-WORK-001, ARN-WORK-002.
   - Output: complete palette/canvas, insertion/wiring/fan-out, names/search, copy/paste, stable-ID undo/redo, inspector, dictionary, tabs/docks, C preview/download, simulation controls, scope and clickable diagnostics. Add keyboard-only insertion/connection/panel navigation, ARIA labels, visible focus and redundant type/rate cues, with compact layout below 900 CSS pixels.
   - Check: `npm --prefix apps/web run typecheck`; `npm --prefix apps/web run test:e2e -- editor workspace accessibility`.
   - Evidence: F08/F14/F15. Build all three examples through editor operations. Check browser reload and layout reset; keyboard-only completion, accessible-name/role checks and a recorded screen-reader smoke test. Invalid wiring leaves no dangling edge; paste creates fresh IDs; undo restores prior IDs.
 
-- [ ] **T10 — Add CLI replay, reports and standalone exports.**
+- [x] **T10 — Add CLI replay, reports and standalone exports.**
   - Depends on: T07, T08.
   - Requirements: ARN-HEAD-001, ARN-TEST-005, ARN-CGEN-001, ARN-TRACE-001.
   - Output: `aaron validate`, `simulate`, `generate`, `test --backend native`, `report`; documented options/output paths/time units; JSON/JUnit/human reports; portable CMake/CTest export with no editor dependency.
   - Check: `cargo test -p aaron-cli --test replay`; `cargo run -p aaron-cli -- validate fixtures/p1/fan-latch.aaron`; `cargo run -p aaron-cli -- test --backend native fixtures/p1/fan-latch.aaron`; `cmake -S out/fan-latch -B out/fan-latch/build`; `cmake --build out/fan-latch/build`; `ctest --test-dir out/fan-latch/build --output-on-failure`.
   - Evidence: F12/F16. The replay integration test first generates `out/fan-latch` using the same library as the documented CLI. Compare canonical verdicts/identities, excluding wall-clock/host metadata, and verify exit codes 0/1/2 including no cases and incomplete evidence. Human reports render saved JSON without changing provenance.
 
-- [ ] **T11 — Run integrated P1 acceptance and record limitations.**
+- [x] **T11 — Run integrated P1 acceptance and record limitations.**
   - Depends on: T09, T10.
   - Requirements: every P0/P1 group in design section 10, including ARN-DIAG-001 validation scope.
   - Output: CI pipeline, downloadable example projects and bundles, named build/run evidence with commands, results, browser/compiler versions, supported limits and outstanding checks.

@@ -1,0 +1,99 @@
+{
+  "manifest": {
+    "schema_version": "aaron/1.0.0",
+    "project_id": "proj-flag-at-bit7-p1",
+    "document_revision": "1",
+    "entry_function": "m-fab7",
+    "created_at": "2026-11-29T00:00:00Z"
+  },
+  "models": [
+    {
+      "id": "m-fab7",
+      "name": "FlagAtBit7",
+      "blocks": [
+        {
+          "id": "blk-value", "kind": "inport", "name": "value",
+          "ports": [{"id": "port-val-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}],
+          "parameters": {}
+        },
+        {
+          "id": "blk-mask", "kind": "constant", "name": "mask_bit7",
+          "ports": [{"id": "port-mask-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}],
+          "parameters": {"value": 128}
+        },
+        {
+          "id": "blk-zero", "kind": "constant", "name": "zero",
+          "ports": [{"id": "port-zero-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}],
+          "parameters": {"value": 0}
+        },
+        {
+          "id": "blk-band", "kind": "bitwise_and", "name": "and_bit7",
+          "ports": [
+            {"id": "port-band-in0", "name": "in0", "direction": "in",  "signal_type": "u8", "direct_feedthrough": true},
+            {"id": "port-band-in1", "name": "in1", "direction": "in",  "signal_type": "u8", "direct_feedthrough": true},
+            {"id": "port-band-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-cmp", "kind": "compare", "name": "nonzero",
+          "ports": [
+            {"id": "port-cmp-in0", "name": "lhs", "direction": "in",  "signal_type": "u8",  "direct_feedthrough": true},
+            {"id": "port-cmp-in1", "name": "rhs", "direction": "in",  "signal_type": "u8",  "direct_feedthrough": true},
+            {"id": "port-cmp-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {"op": "!="}
+        },
+        {
+          "id": "blk-out", "kind": "outport", "name": "flag",
+          "ports": [{"id": "port-flag-in", "name": "in", "direction": "in", "signal_type": "bool", "direct_feedthrough": true}],
+          "parameters": {}
+        }
+      ],
+      "connections": [
+        {"id": "c-val-band",  "from_port": "port-val-out",  "to_port": "port-band-in0"},
+        {"id": "c-mask-band", "from_port": "port-mask-out", "to_port": "port-band-in1"},
+        {"id": "c-band-cmp",  "from_port": "port-band-out", "to_port": "port-cmp-in0"},
+        {"id": "c-zero-cmp",  "from_port": "port-zero-out", "to_port": "port-cmp-in1"},
+        {"id": "c-cmp-out",   "from_port": "port-cmp-out",  "to_port": "port-flag-in"}
+      ]
+    }
+  ],
+  "dictionaries": [],
+  "tasks": [
+    {"id": "task-10ms", "name": "task_10ms", "period_us": 10000, "offset_us": 0}
+  ],
+  "test_suites": [
+    {
+      "id": "suite-fab7-f13",
+      "description": "FlagAtBit7 F13 fixture — ARN-FIX-002: inputs [0x00,0x7F,0x80,0xFF] → [false,false,true,true]",
+      "oracle_revision": "1",
+      "initial_calibration": {},
+      "cases": [
+        {
+          "id": "case-f13",
+          "description": "FlagAtBit7 F13 trace: inputs [0x00,0x7F,0x80,0xFF] -> outputs [false,false,true,true]",
+          "tick_count": 4,
+          "stimuli": {
+            "port-val-out": [
+              {"tick": "0", "value": 0},
+              {"tick": "1", "value": 127},
+              {"tick": "2", "value": 128},
+              {"tick": "3", "value": 255}
+            ]
+          },
+          "calibration_events": [],
+          "expectations": {
+            "port-flag-in": [
+              {"tick": "0", "value": false},
+              {"tick": "1", "value": false},
+              {"tick": "2", "value": true},
+              {"tick": "3", "value": true}
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "configs": []
+}

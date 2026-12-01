@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<!--
+  Aaron P0 Test Application.
+
+  This page exercises the Engine Worker, Compiler Worker and Execution Worker
+  for the T02 P0 vertical slice.  Results are exposed on window.AaronTestResults
+  for Playwright assertions.
+
+  Requirements: ARN-WASM-001, ARN-WASM-002, ARN-TOOL-001, ARN-TEST-001.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aaron P0 Test</title>
+</head>
+<body>
+  <div id="status" aria-live="polite">Initialising…</div>
+  <div id="log" role="log" aria-label="Test log"></div>
+
+  <script type="module">
+    // -------------------------------------------------------------------------
+    // F01 fixture (embedded inline to avoid a network round-trip)
+    // -------------------------------------------------------------------------
+    const F01_FIXTURE = {"description":"Nested i16 subtraction graph proving a - (b - c) = 10 - (7 - 2) = 5. Verifies correct operator associativity: the wrong result 1 from (a - b) - c must be detected as a test failure.","expected_result":5,"fixture_id":"f01-real-c-pipeline","manifest":{"created_at":"2026-11-29T00:00:00Z","document_revision":"1","entry_function":"model-nested-sub","project_id":"fixture-f01","schema_version":"aaron/1.0.0"},"model":{"blocks":[{"id":"blk-inport-a","kind":"inport","name":"a","parameters":{},"ports":[{"direct_feedthrough":false,"direction":"out","id":"port-a-out","name":"out","signal_type":"i16"}]},{"id":"blk-inport-b","kind":"inport","name":"b","parameters":{},"ports":[{"direct_feedthrough":false,"direction":"out","id":"port-b-out","name":"out","signal_type":"i16"}]},{"id":"blk-inport-c","kind":"inport","name":"c","parameters":{},"ports":[{"direct_feedthrough":false,"direction":"out","id":"port-c-out","name":"out","signal_type":"i16"}]},{"id":"blk-outport-result","kind":"outport","name":"result","parameters":{},"ports":[{"direct_feedthrough":true,"direction":"in","id":"port-result-in","name":"in","signal_type":"i16"}]},{"id":"blk-sub-inner","kind":"subtract","name":"sub_inner","parameters":{},"ports":[{"direct_feedthrough":true,"direction":"in","id":"port-sub-inner-in0","name":"minuend","signal_type":"i16"},{"direct_feedthrough":true,"direction":"in","id":"port-sub-inner-in1","name":"subtrahend","signal_type":"i16"},{"direct_feedthrough":true,"direction":"out","id":"port-sub-inner-out","name":"out","signal_type":"i16"}]},{"id":"blk-sub-outer","kind":"subtract","name":"sub_outer","parameters":{},"ports":[{"direct_feedthrough":true,"direction":"in","id":"port-sub-outer-in0","name":"minuend","signal_type":"i16"},{"direct_feedthrough":true,"direction":"in","id":"port-sub-outer-in1","name":"subtrahend","signal_type":"i16"},{"direct_feedthrough":true,"direction":"out","id":"port-sub-outer-out","name":"out","signal_type":"i16"}]}],"connections":[{"from_port":"port-b-out","id":"conn-b-to-sub-inner-in0","to_port":"port-sub-inner-in0"},{"from_port":"port-c-out","id":"conn-c-to-sub-inner-in1","to_port":"port-sub-inner-in1"},{"from_port":"port-a-out","id":"conn-a-to-sub-outer-in0","to_port":"port-sub-outer-in0"},{"from_port":"port-sub-inner-out","id":"conn-sub-inner-to-sub-outer-in1","to_port":"port-sub-outer-in1"},{"from_port":"port-sub-outer-out","id":"conn-sub-outer-to-result","to_port":"port-result-in"}],"id":"model-nested-sub","name":"NestedSubtraction"},"test_vectors":[{"description":"Correct result: a - (b - c) = 10 - (7 - 2) = 5","expected":{"port-result-in":{"tick":"0","value":5}},"id":"tv-pass","inputs":{"port-a-out":{"tick":"0","value":10},"port-b-out":{"tick":"0","value":7},"port-c-out":{"tick":"0","value":2}},"must_pass":true},{"description":"Wrong expectation: expected 1 (from reassociated (a - b) - c) must be reported as FAIL at tick 0","expected":{"port-result-in":{"tick":"0","value":1}},"id":"tv-wrong-expected","inputs":{"port-a-out":{"tick":"0","value":10},"port-b-out":{"tick":"0","value":7},"port-c-out":{"tick":"0","value":2}},"must_fail_at_tick":"0","must_pass":false}],"wrong_result_from_reassociation":1};
+
+    // -------------------------------------------------------------------------
+    // Expected native source digest (computed by cargo test p0_generate_print_native_digest_for_parity)
+    // Used for the parity check in Playwright assertions.
+    // -------------------------------------------------------------------------
+    const EXPECTED_NATIVE_SOURCE_DIGEST = '13b7f33396a61fb584a7d885cca2ffb24736032c4c34cf4184cae644a3ffd987';
+    const EXPECTED_NATIVE_HEADER_DIGEST = 'ae41bbac59ddd310bae93d79d871fb8061fb0e5fb72b650f4d47ace9665fb89c';
+    const EXPECTED_ENGINE_VERSION       = '0.1.0-t08';
+    const EXPECTED_FUNCTION_NAME        = 'NestedSubtraction';
+
+    // -------------------------------------------------------------------------
+    // Result accumulator
+    // -------------------------------------------------------------------------
+    const results = {
+      // protocol/timing
+      browserInfo: navigator.userAgent,
+      startTime: Date.now(),
+      // engine worker
+      engineWorkerReady: false,
+      engineUnavailable: false,
+      engineVersion: null,
+      engineColdLoadMs: null,
+      generateOk: false,
+      generateError: null,
+      functionName: null,
+      sourceDigest: null,
+      headerDigest: null,
+      sourceMatchesNative: false,
+      headerMatchesNative: false,
+      sourceContainsStaticAssert: false,
+      sourceContainsInnerTmp: false,
+      sourceContainsOuterTmp: false,
+      sourceContainsFunctionSig: false,
+      // parity (second run determinism check)
+      deterministicDigestMatch: false,
+      // compiler worker
+      compilerWorkerReady: false,
+      compileStatus: null,
+      compileJobId: null,
+      // execution worker
+      executionWorkerReady: false,
+      executionTerminationMs: null,
+      // overall
+      allWorkersDone: false,
+      errors: [],
+    };
+    window.AaronTestResults = results;
+    window.AaronTestDone = false;
+
+    const logEl = document.getElementById('log');
+    function log(msg) {
+      const item = document.createElement('div');
+      item.textContent = `[${Date.now() - results.startTime}ms] ${msg}`;
+      logEl.appendChild(item);
+      console.log(msg);
+    }
+
+    // -------------------------------------------------------------------------
+    // Completion tracking
+    // -------------------------------------------------------------------------
+    let engineDone = false;
+    let compilerDone = false;
+
+    function checkAllDone() {
+      if (engineDone && compilerDone) {
+        results.allWorkersDone = true;
+        document.getElementById('status').textContent = 'DONE';
+        window.AaronTestDone = true;
+        log('All workers done.');
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Engine Worker
+    // -------------------------------------------------------------------------
+    log('Creating engine worker…');
+    const engineWorker = new Worker('./workers/engine-worker.js', { type: 'module' });
+
+    engineWorker.onerror = (err) => {
+      results.errors.push(`engine-worker onerror: ${err.message}`);
+      results.engineUnavailable = true;
+      engineDone = true;
+      checkAllDone();
+    };
+
+    engineWorker.onmessage = (e) => {
+      const msg = e.data;
+      log(`engine-worker ← ${JSON.stringify(msg).slice(0, 120)}`);
+
+      if (msg.type === 'worker_ready') {
+        if (msg.engine_unavailable) {
+          results.engineUnavailable = true;
+          results.errors.push(`engine unavailable: ${msg.reason}`);
+          engineDone = true;
+          checkAllDone();
+          return;
+        }
+        results.engineWorkerReady = true;
+        results.engineVersion = msg.engine_version;
+        results.engineColdLoadMs = msg.cold_load_ms;
+        log(`Engine worker ready. version=${msg.engine_version} cold=${msg.cold_load_ms?.toFixed(1)}ms`);
+
+        // Send generate request (job 1 — primary run).
+        engineWorker.postMessage({
+          protocol_version: 'aaron/1.0.0',
+          job_id: 'job-p0-generate-1',
+          type: 'generate',
+          model: F01_FIXTURE.model,
+          project_revision: '1',
+        });
+      }
+
+      if (msg.type === 'generate_ok' && msg.job_id === 'job-p0-generate-1') {
+        results.generateOk = true;
+        results.functionName = msg.function_name;
+        results.sourceDigest = msg.source_digest;
+        results.headerDigest = msg.header_digest;
+
+        // Parity checks (ARN-WASM-001.06).
+        results.sourceMatchesNative =
+          msg.source_digest?.hex === EXPECTED_NATIVE_SOURCE_DIGEST;
+        results.headerMatchesNative =
+          msg.header_digest?.hex === EXPECTED_NATIVE_HEADER_DIGEST;
+
+        // Semantic content checks.
+        const src = msg.source ?? '';
+        results.sourceContainsStaticAssert = src.includes('_Static_assert');
+        results.sourceContainsInnerTmp     = src.includes('sub_inner_tmp');
+        results.sourceContainsOuterTmp     = src.includes('sub_outer_tmp');
+        results.sourceContainsFunctionSig  = src.includes('int16_t NestedSubtraction(');
+
+        log(`generate_ok. digest=${msg.source_digest?.hex?.slice(0, 16)}…`);
+
+        // Send second generate request to check determinism.
+        engineWorker.postMessage({
+          protocol_version: 'aaron/1.0.0',
+          job_id: 'job-p0-generate-2',
+          type: 'generate',
+          model: F01_FIXTURE.model,
+          project_revision: '1',
+        });
+      }
+
+      if (msg.type === 'generate_ok' && msg.job_id === 'job-p0-generate-2') {
+        // Determinism: second run must produce identical digest.
+        results.deterministicDigestMatch =
+          msg.source_digest?.hex === results.sourceDigest?.hex;
+        log(`determinism check: ${results.deterministicDigestMatch ? 'PASS' : 'FAIL'}`);
+        engineDone = true;
+        checkAllDone();
+      }
+
+      if (msg.type === 'generate_error') {
+        results.generateError = msg.error;
+        results.errors.push(`generate_error: ${msg.error}`);
+        engineDone = true;
+        checkAllDone();
+      }
+    };
+
+    // -------------------------------------------------------------------------
+    // Compiler Worker
+    // -------------------------------------------------------------------------
+    log('Creating compiler worker…');
+    const compilerWorker = new Worker('./workers/compiler-worker.js', { type: 'module' });
+
+    compilerWorker.onerror = (err) => {
+      results.errors.push(`compiler-worker onerror: ${err.message}`);
+      compilerDone = true;
+      checkAllDone();
+    };
+
+    compilerWorker.onmessage = (e) => {
+      const msg = e.data;
+      log(`compiler-worker ← ${JSON.stringify(msg).slice(0, 120)}`);
+
+      if (msg.type === 'worker_ready') {
+        results.compilerWorkerReady = true;
+        log('Compiler worker ready.');
+
+        // Send a compile request; must receive toolchain_unavailable.
+        compilerWorker.postMessage({
+          protocol_version: 'aaron/1.0.0',
+          job_id: 'job-p0-compile-1',
+          type: 'compile',
+          function_name: 'NestedSubtraction',
+          source: '/* placeholder */',
+          header: '/* placeholder */',
+          source_digest: { algorithm: 'sha256', hex: '0'.repeat(64) },
+          target_triple: 'wasm32-unknown-unknown',
+          flags: ['-std=c11', '-Wall', '-Wextra', '-pedantic'],
+          project_revision: '1',
+        });
+      }
+
+      if (msg.type === 'compile_reply') {
+        results.compileStatus = msg.status;
+        results.compileJobId = msg.job_id;
+        log(`compile_reply: status=${msg.status}`);
+        compilerDone = true;
+        checkAllDone();
+      }
+    };
+
+    // -------------------------------------------------------------------------
+    // Execution Worker (separately terminable — ARN-WASM-002.02)
+    // -------------------------------------------------------------------------
+    log('Creating execution worker…');
+    const execWorker = new Worker('./workers/execution-worker.js', { type: 'module' });
+
+    execWorker.onerror = (err) => {
+      results.errors.push(`execution-worker onerror: ${err.message}`);
+    };
+
+    execWorker.onmessage = (e) => {
+      const msg = e.data;
+      if (msg.type === 'worker_ready') {
+        results.executionWorkerReady = true;
+        log('Execution worker ready. Testing termination…');
+        // Test that the worker can be terminated within 1 s (ARN-WASM-002.02).
+        const terminateStart = performance.now();
+        execWorker.terminate();
+        results.executionTerminationMs = performance.now() - terminateStart;
+        log(`Execution worker terminated in ${results.executionTerminationMs.toFixed(2)}ms`);
+      }
+    };
+
+    // -------------------------------------------------------------------------
+    // Safety timeout — mark done if workers stall
+    // -------------------------------------------------------------------------
+    setTimeout(() => {
+      if (!window.AaronTestDone) {
+        results.errors.push('timeout: test did not complete within 15 s');
+        document.getElementById('status').textContent = 'TIMEOUT';
+        window.AaronTestDone = true;
+      }
+    }, 15000);
+  </script>
+</body>
+</html>

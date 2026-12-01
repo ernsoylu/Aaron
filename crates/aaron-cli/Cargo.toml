@@ -1,0 +1,24 @@
+[package]
+name        = "aaron-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Aaron headless CLI — validate, simulate, generate, test, report"
+
+[lib]
+name    = "aaron_cli"
+path    = "src/lib.rs"
+
+[[bin]]
+name = "aaron"
+path = "src/main.rs"
+
+[dependencies]
+aaron-core = { path = "../aaron-core" }
+serde_json  = { workspace = true }
+tempfile    = { workspace = true }
+
+[dev-dependencies]
+aaron-core = { path = "../aaron-core" }
+serde_json  = { workspace = true }
+tempfile    = { workspace = true }

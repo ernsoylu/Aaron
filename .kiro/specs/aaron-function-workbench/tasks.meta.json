@@ -1,0 +1,237 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "**T01 — Establish the minimal contracts and scaffold.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101382
+      },
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970104520
+      },
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970869845
+      }
+    ],
+    "**T02 — Compile and execute the actual generated C vertical slice.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101518
+      },
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970872027
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879073
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971882037
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795972569431
+      }
+    ],
+    "**T03 — Prove worker failure, cache and offline behavior.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101597
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879150
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795972572132
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795973244529
+      }
+    ],
+    "**T04 — Validate the UI stack and close P0.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101659
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879205
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795973247360
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795974032841
+      }
+    ],
+    "**T05 — Implement the complete P1 semantic engine.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101699
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879254
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795974035208
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795975039888
+      }
+    ],
+    "**T06 — Add transactional project and dictionary editing.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101744
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879289
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795975042172
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795975657259
+      }
+    ],
+    "**T07 — Complete C interfaces, emission and atomic bundles.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101779
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879324
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795975659675
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795976767631
+      }
+    ],
+    "**T08 — Implement harness lifecycle, oracle verdicts and trace transport.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101825
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879361
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795976769825
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795977559656
+      }
+    ],
+    "**T09 — Complete the accessible learner/engineer workspace.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101861
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879406
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795977562494
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795978640655
+      }
+    ],
+    "**T10 — Add CLI replay, reports and standalone exports.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101897
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879456
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795977564604
+      }
+    ],
+    "**T11 — Run integrated P1 acceptance and record limitations.**": [
+      {
+        "executionId": "91ac786d-4d99-469a-884c-704bd7ec5405",
+        "chatSessionId": "sess_ba598b26-f412-4be0-aa56-83d11ca51a07",
+        "timestamp": 1795970101940
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795971879496
+      },
+      {
+        "executionId": "0a66136f-1e6c-4bd5-94f5-057e44a5a658",
+        "chatSessionId": "sess_18874215-6689-4ac3-8af3-9a5fecd6ec6b",
+        "timestamp": 1795978645388
+      }
+    ]
+  }
+}

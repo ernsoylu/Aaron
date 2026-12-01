@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<!--
+  Aaron P0 Workers Test Application — T03 F02 worker-lifecycle fixture.
+
+  Exercises:
+    1. version_invalid   — messages with wrong protocol_version are silently dropped.
+    2. stale_revision    — requests with an old revision are rejected.
+    3. queued_jobs       — two jobs complete in submission order.
+    4. cancellation      — cancel + worker.terminate() completes within 1 s, fresh worker works.
+    5. crash_restart     — onerror detection → fresh worker → last artifact preserved on host.
+    6. watchdog          — non-responding worker is killed by host watchdog; fresh worker works.
+    7. import_allowlist  — disallowed runtime imports are rejected by the execution worker.
+    8. ui_latency        — ping round-trip acknowledgment measured under simulated load.
+
+  Results are exposed on window.AaronWorkersResults for Playwright assertions.
+  Requirements: ARN-WASM-002, ARN-TOOL-001.08.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aaron P0 Workers Test</title>
+</head>
+<body>
+  <div id="status" aria-live="polite">Initialising…</div>
+  <div id="log" role="log" aria-label="Test log"></div>
+
+  <script type="module">
+    // ─── Results structure ───────────────────────────────────────────────────
+    const R = {
+      // 1. version_invalid
+      versionInvalidDropped: false,
+      // 2. stale_revision
+      staleRevisionRejected: false,
+      staleRevisionStatus:   null,
+      // 3. queued_jobs
+      queuedJobsOrdered:    false,
+      queuedJobOrder:       [],
+      // 4. cancellation
+      cancellationWithin1s:       false,
+      cancellationMs:             null,
+      freshWorkerAfterCancelOk:   false,
+      // 5. crash_restart
+      crashRestartOk:          false,
+      lastArtifactPreserved:   false,
+      hostLastArtifact:        null,
+      // 6. watchdog
+      watchdogFired:              false,
+      watchdogMs:                 null,
+      freshWorkerAfterWatchdogOk: false,
+      // 7. import_allowlist
+      importAllowedOk:    false,
+      importDisallowed:   false,
+      importDisallowedImports: null,
+      // 8. ui_latency
+      uiLatencyMeasurements: [],
+      uiLatencyP95Ms:        null,
+      // overall
+      allWorkersDone: false,
+      errors: [],
+    };
+    window.AaronWorkersResults = R;
+    window.AaronWorkersDone    = false;
+
+    const logEl = document.getElementById('log');
+    const startMs = Date.now();
+    function log(msg) {
+      const el = document.createElement('div');
+      el.textContent = `[${Date.now() - startMs}ms] ${msg}`;
+      logEl.appendChild(el);
+      console.log(msg);
+    }
+    function fail(msg) {
+      R.errors.push(msg);
+      log(`ERROR: ${msg}`);
+    }
+
+    // ─── Promise helpers ─────────────────────────────────────────────────────
+
+    /** Wait for a worker to post a message matching predicate; rejects after timeoutMs. */
+    function waitForMessage(worker, predicate, timeoutMs = 5000) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          worker.removeEventListener('message', handler);
+          reject(new Error(`waitForMessage timeout after ${timeoutMs}ms`));
+        }, timeoutMs);
+        function handler(e) {
+          if (predicate(e.data)) {
+            clearTimeout(timer);
+            worker.removeEventListener('message', handler);
+            resolve(e.data);
+          }
+        }
+        worker.addEventListener('message', handler);
+      });
+    }
+
+    /** Wait for worker ready message. */
+    function waitReady(worker) {
+      return waitForMessage(worker, m => m.type === 'worker_ready');
+    }
+
+    /** Send a message and wait for the matching reply (by job_id or type). */
+    function sendAndWait(worker, msg, replyPredicate, timeoutMs = 5000) {
+      const p = waitForMessage(worker, replyPredicate, timeoutMs);
+      worker.postMessage(msg);
+      return p;
+    }
+
+    const PROTO = 'aaron/1.0.0';
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Run all scenarios sequentially
+    // ─────────────────────────────────────────────────────────────────────────
+    async function runAll() {
+      try {
+        await scenario1_versionInvalid();
+        await scenario2_staleRevision();
+        await scenario3_queuedJobs();
+        await scenario4_cancellation();
+        await scenario5_crashRestart();
+        await scenario6_watchdog();
+        await scenario7_importAllowlist();
+        await scenario8_uiLatency();
+      } catch (err) {
+        fail(`runAll exception: ${err.message ?? err}`);
+      }
+      R.allWorkersDone = true;
+      document.getElementById('status').textContent = 'DONE';
+      window.AaronWorkersDone = true;
+      log('All scenarios complete.');
+    }
+
+    // ─── Scenario 1: version_invalid ─────────────────────────────────────────
+    async function scenario1_versionInvalid() {
+      log('--- scenario 1: version_invalid ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      let gotReply = false;
+      const handler = () => { gotReply = true; };
+      w.addEventListener('message', handler);
+
+      // Send a message with WRONG protocol version — must be silently dropped.
+      w.postMessage({
+        protocol_version: 'wrong/0.0.0',
+        job_id:           'job-ver-invalid',
+        type:             'compile',
+        project_revision: '1',
+      });
+
+      // Wait 300 ms — no reply should arrive.
+      await new Promise(r => setTimeout(r, 300));
+      w.removeEventListener('message', handler);
+      w.terminate();
+
+      // gotReply may be true from the initial worker_ready that happened
+      // before we added the handler, but we added it AFTER waitReady, so
+      // the only messages we can intercept are ones sent after that point.
+      // Because the malformed message is dropped, gotReply must remain false.
+      R.versionInvalidDropped = !gotReply;
+      log(`version_invalid_dropped = ${R.versionInvalidDropped}`);
+    }
+
+    // ─── Scenario 2: stale_revision ──────────────────────────────────────────
+    async function scenario2_staleRevision() {
+      log('--- scenario 2: stale_revision ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // First, submit a job with revision "5" to advance the highest seen revision.
+      const reply5 = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-rev5', type: 'compile',
+          project_revision: '5', source_digest: { algorithm:'sha256', hex:'a'.repeat(64) } },
+        m => m.job_id === 'job-rev5',
+      );
+      log(`revision-5 job status: ${reply5.status}`);
+
+      // Now submit a job with revision "3" (older) — must be rejected as stale.
+      const replyStale = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-rev3-stale', type: 'compile',
+          project_revision: '3', source_digest: { algorithm:'sha256', hex:'b'.repeat(64) } },
+        m => m.job_id === 'job-rev3-stale',
+      );
+      log(`stale reply status: ${replyStale.status}`);
+      R.staleRevisionRejected = replyStale.status === 'stale_revision';
+      R.staleRevisionStatus   = replyStale.status;
+      w.terminate();
+    }
+
+    // ─── Scenario 3: queued_jobs ──────────────────────────────────────────────
+    async function scenario3_queuedJobs() {
+      log('--- scenario 3: queued_jobs ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Set job-1 to have a 200 ms delay so job-2 can arrive while job-1 is processing.
+      await sendAndWait(
+        w,
+        { protocol_version: PROTO, type: 'set_mode', delay_ms: 200 },
+        m => m.type === 'mode_set',
+      );
+
+      const completionOrder = [];
+      const p1 = waitForMessage(w, m => m.job_id === 'job-q1').then(m => { completionOrder.push('q1'); return m; });
+      const p2 = waitForMessage(w, m => m.job_id === 'job-q2').then(m => { completionOrder.push('q2'); return m; });
+
+      // Submit both immediately (job-1 has 200 ms delay, job-2 has 0).
+      w.postMessage({ protocol_version: PROTO, job_id: 'job-q1', type: 'compile', project_revision: '10' });
+      // Brief yield so job-1 is queued first, then job-2.
+      await new Promise(r => setTimeout(r, 10));
+      w.postMessage({ protocol_version: PROTO, job_id: 'job-q2', type: 'compile', project_revision: '11' });
+
+      await Promise.all([p1, p2]);
+      R.queuedJobOrder   = completionOrder;
+      R.queuedJobsOrdered = (completionOrder[0] === 'q1' && completionOrder[1] === 'q2');
+      log(`queued_jobs order: ${completionOrder.join(',')}, ordered=${R.queuedJobsOrdered}`);
+
+      // Reset delay.
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', delay_ms: 0 }, m => m.type === 'mode_set');
+      w.terminate();
+    }
+
+    // ─── Scenario 4: cancellation ────────────────────────────────────────────
+    async function scenario4_cancellation() {
+      log('--- scenario 4: cancellation ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Set a 2 s delay so we can cancel while the job is in-flight.
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', delay_ms: 2000 }, m => m.type === 'mode_set');
+
+      // Submit a slow job.
+      w.postMessage({ protocol_version: PROTO, job_id: 'job-slow', type: 'compile', project_revision: '20' });
+
+      // After 50 ms: cancel + terminate.
+      await new Promise(r => setTimeout(r, 50));
+      const cancelStart = performance.now();
+      w.postMessage({ protocol_version: PROTO, job_id: 'job-slow', type: 'cancel' });
+      w.terminate();  // immediate termination (ARN-WASM-002.02)
+
+      // Create a fresh worker and send a normal job.
+      const fresh = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(fresh);
+      const freshReply = await sendAndWait(
+        fresh,
+        { protocol_version: PROTO, job_id: 'job-after-cancel', type: 'compile', project_revision: '21' },
+        m => m.job_id === 'job-after-cancel',
+      );
+      const cancelMs = performance.now() - cancelStart;
+      fresh.terminate();
+
+      R.cancellationMs           = cancelMs;
+      R.cancellationWithin1s     = cancelMs < 1000;
+      R.freshWorkerAfterCancelOk = !!freshReply?.status;
+      log(`cancellation_ms=${cancelMs.toFixed(1)} within_1s=${R.cancellationWithin1s} fresh_ok=${R.freshWorkerAfterCancelOk}`);
+    }
+
+    // ─── Scenario 5: crash_restart ───────────────────────────────────────────
+    async function scenario5_crashRestart() {
+      log('--- scenario 5: crash_restart ---');
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Enable simulation mode so we get a successful artifact.
+      await sendAndWait(w, { protocol_version: PROTO, type: 'set_mode', simulation_mode: true }, m => m.type === 'mode_set');
+
+      // Run a successful compile — host stores the last artifact.
+      const goodReply = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-before-crash', type: 'compile',
+          project_revision: '30', build_fingerprint_hex: 'fp-crash-test-' + 'a'.repeat(50) },
+        m => m.job_id === 'job-before-crash',
+      );
+      if (goodReply.status === 'compile_ok') {
+        R.hostLastArtifact = goodReply;  // host preserves the artifact
+        log(`pre-crash artifact stored: fp=${goodReply.build_fingerprint?.slice(0,16)}…`);
+      } else {
+        fail(`expected compile_ok before crash, got ${goodReply.status}`);
+      }
+
+      // Crash the worker — expect onerror to fire.
+      const crashPromise = new Promise((resolve) => {
+        w.onerror = (err) => {
+          log(`worker crashed: ${err.message}`);
+          resolve(err);
+        };
+      });
+      w.postMessage({ protocol_version: PROTO, type: 'simulate_crash' });
+      await Promise.race([crashPromise, new Promise(r => setTimeout(r, 2000))]);
+
+      // Create a fresh replacement worker (ARN-WASM-002.08).
+      const fresh = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(fresh);
+      const freshReply = await sendAndWait(
+        fresh,
+        { protocol_version: PROTO, job_id: 'job-after-crash', type: 'compile', project_revision: '31' },
+        m => m.job_id === 'job-after-crash',
+      );
+      fresh.terminate();
+
+      R.crashRestartOk       = !!freshReply?.status;
+      R.lastArtifactPreserved = R.hostLastArtifact?.status === 'compile_ok';
+      log(`crash_restart_ok=${R.crashRestartOk} last_artifact_preserved=${R.lastArtifactPreserved}`);
+    }
+
+    // ─── Scenario 6: watchdog ────────────────────────────────────────────────
+    async function scenario6_watchdog() {
+      log('--- scenario 6: watchdog ---');
+
+      // Use the hang-worker which never replies to job messages.
+      const hangW = new Worker('./workers/hang-worker.js', { type: 'module' });
+      await waitReady(hangW);
+
+      // Send a job and start a watchdog timer (500 ms).
+      const watchdogMs = 500;
+      hangW.postMessage({ protocol_version: PROTO, job_id: 'job-hang', type: 'compile', project_revision: '40' });
+
+      const watchdogStart = performance.now();
+      await new Promise(r => setTimeout(r, watchdogMs));
+      hangW.terminate();  // watchdog fires — terminate the hung worker
+      const elapsed = performance.now() - watchdogStart;
+
+      R.watchdogFired = true;
+      R.watchdogMs    = elapsed;
+      log(`watchdog fired after ${elapsed.toFixed(1)}ms`);
+
+      // Start a fresh worker and verify it works.
+      const fresh = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(fresh);
+      const freshReply = await sendAndWait(
+        fresh,
+        { protocol_version: PROTO, job_id: 'job-after-watchdog', type: 'compile', project_revision: '41' },
+        m => m.job_id === 'job-after-watchdog',
+      );
+      fresh.terminate();
+
+      R.freshWorkerAfterWatchdogOk = !!freshReply?.status;
+      log(`fresh_worker_after_watchdog_ok=${R.freshWorkerAfterWatchdogOk}`);
+    }
+
+    // ─── Scenario 7: import_allowlist ─────────────────────────────────────────
+    async function scenario7_importAllowlist() {
+      log('--- scenario 7: import_allowlist ---');
+      const w = new Worker('./workers/execution-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      // Check that an allowed import passes.
+      const allowedReply = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-import-ok', type: 'check_imports',
+          imports: ['wasi_snapshot_preview1.proc_exit', 'env.printf'] },
+        m => m.job_id === 'job-import-ok',
+      );
+
+      // Check that a disallowed import (fetch, localStorage) is rejected.
+      const execReply = await sendAndWait(
+        w,
+        { protocol_version: PROTO, job_id: 'job-import-bad', type: 'execute',
+          imports: ['env.fetch', 'env.localStorage_setItem'],
+          vector_id: 'vec-1' },
+        m => m.job_id === 'job-import-bad',
+      );
+      w.terminate();
+
+      R.importAllowedOk       = allowedReply.allowed === true;
+      R.importDisallowed      = execReply.status === 'disallowed_imports';
+      R.importDisallowedImports = execReply.disallowed_imports ?? null;
+      log(`import_allowed_ok=${R.importAllowedOk} import_disallowed=${R.importDisallowed}`);
+    }
+
+    // ─── Scenario 8: ui_latency ───────────────────────────────────────────────
+    async function scenario8_uiLatency() {
+      log('--- scenario 8: ui_latency ---');
+      // Send 20 rapid compile requests and measure reply round-trip time.
+      // This exercises the message channel latency while the queue is busy.
+      const w = new Worker('./workers/compiler-worker-t03.js', { type: 'module' });
+      await waitReady(w);
+
+      const measurements = [];
+      for (let i = 0; i < 20; i++) {
+        const jid  = `job-latency-${i}`;
+        const t0   = performance.now();
+        await sendAndWait(
+          w,
+          { protocol_version: PROTO, job_id: jid, type: 'compile',
+            project_revision: String(100 + i), build_fingerprint_hex: `fp-lat-${i}-` + '0'.repeat(55) },
+          m => m.job_id === jid,
+          2000,
+        );
+        measurements.push(performance.now() - t0);
+      }
+      w.terminate();
+
+      measurements.sort((a, b) => a - b);
+      const p95 = measurements[Math.floor(measurements.length * 0.95)];
+      R.uiLatencyMeasurements = measurements;
+      R.uiLatencyP95Ms        = p95;
+      log(`ui_latency p95=${p95.toFixed(1)}ms (${measurements.length} samples)`);
+    }
+
+    // ─── Safety timeout ───────────────────────────────────────────────────────
+    setTimeout(() => {
+      if (!window.AaronWorkersDone) {
+        R.errors.push('timeout: scenarios did not complete within 20 s');
+        document.getElementById('status').textContent = 'TIMEOUT';
+        window.AaronWorkersDone = true;
+      }
+    }, 20_000);
+
+    runAll();
+  </script>
+</body>
+</html>

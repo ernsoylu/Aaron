@@ -1,0 +1,216 @@
+# Aaron CI pipeline — T11.
+#
+# Covers every required check from tasks.md T11:
+#   cargo test --workspace
+#   npm --prefix apps/web run typecheck
+#   npm --prefix apps/web run check:schema
+#   npm --prefix apps/web run test:e2e -- p1-acceptance   (Chromium + Firefox)
+#   standalone CMake/CTest on exported FanLatch fixture
+#
+# Two browser jobs run in parallel after the Rust job passes.
+# Native C tests (generated_c, replay) run inside cargo test --workspace.
+#
+# P1 is INCOMPLETE until both browser jobs pass with no failing tests
+# outside the two explicitly-PENDING skips (F09, F14).
+#
+# Requirements: ARN-WASM-001..002, ARN-TOOL-001..002, ARN-UI-001,
+#               ARN-CGEN-001..002, ARN-EMIT-002, ARN-TEST-001..005,
+#               ARN-HEAD-001, ARN-FIX-001..003.
+
+name: Aaron CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+env:
+  # Pin the Rust toolchain to match rust-toolchain.toml.
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  # ── 1. Rust workspace: cargo test + CMake/CTest ───────────────────────────
+  rust:
+    name: Rust — cargo test + CMake/CTest
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+        # The workspace includes aaron-core, aaron-wasm and aaron-cli.
+        # aaron-cli tests include:
+        #   - p0_native.rs      (F01 native generate + compile + run)
+        #   - generated_c.rs    (F05, F06, F12, F13 native C vectors)
+        #   - runner_limits.rs  (F02/F03 timeout/resource-limit distinctions)
+        #   - replay.rs         (F12, F16 CLI parity + exit-code 0/1/2)
+
+      - name: Typecheck TypeScript
+        run: npm --prefix apps/web ci --ignore-scripts && npm --prefix apps/web run typecheck
+
+      - name: Schema drift check
+        run: npm --prefix apps/web run check:schema
+
+      - name: Generate FanLatch cmake export (via cargo test)
+        # replay.rs already runs cmd_generate and writes out/fan-latch.
+        # This step ensures the directory is fresh for the cmake check below.
+        run: cargo test -p aaron-cli --test replay replay_f12_f16_fan_latch
+        # Uses the same library code as `aaron generate --cmake` (ARN-TEST-005).
+
+      - name: CMake configure + build (standalone export)
+        run: |
+          cmake -S out/fan-latch -B out/fan-latch/build
+          cmake --build out/fan-latch/build
+
+      - name: CTest — FanLatch F13 standalone
+        run: ctest --test-dir out/fan-latch/build --output-on-failure
+
+      - name: Upload Rust test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-test-results
+          path: |
+            out/fan-latch/test-result.json
+            out/fan-latch/build/Testing/
+
+  # ── 2. Browser E2E — Chromium ─────────────────────────────────────────────
+  e2e-chromium:
+    name: Browser E2E — Chromium
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm --prefix apps/web ci --ignore-scripts
+
+      - name: Install Playwright browsers (Chromium only)
+        run: apps/web/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Typecheck
+        run: npm --prefix apps/web run typecheck
+
+      - name: Schema check
+        run: npm --prefix apps/web run check:schema
+
+      - name: Build web app
+        run: npm --prefix apps/web run build:app
+
+      - name: Run P1 acceptance tests — Chromium
+        run: npm --prefix apps/web run test:e2e -- p1-acceptance --project=chromium
+        env:
+          CI: "true"
+
+      - name: Upload Playwright report (Chromium)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-chromium
+          path: |
+            apps/web/test-results/
+            apps/web/playwright-report/
+
+  # ── 3. Browser E2E — Firefox ──────────────────────────────────────────────
+  e2e-firefox:
+    name: Browser E2E — Firefox
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm --prefix apps/web ci --ignore-scripts
+
+      - name: Install Playwright browsers (Firefox only)
+        run: apps/web/node_modules/.bin/playwright install --with-deps firefox
+
+      - name: Typecheck
+        run: npm --prefix apps/web run typecheck
+
+      - name: Build web app
+        run: npm --prefix apps/web run build:app
+
+      - name: Run P1 acceptance tests — Firefox
+        run: npm --prefix apps/web run test:e2e -- p1-acceptance --project=firefox
+        env:
+          CI: "true"
+
+      - name: Upload Playwright report (Firefox)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-firefox
+          path: |
+            apps/web/test-results/
+            apps/web/playwright-report/
+
+  # ── 4. Full E2E suite (all test files, both browsers) — optional deep run ─
+  e2e-full:
+    name: Full E2E (all specs) — both browsers
+    needs: [e2e-chromium, e2e-firefox]
+    runs-on: ubuntu-24.04
+    # Only runs on the default branch to keep PR feedback fast.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm --prefix apps/web ci --ignore-scripts
+
+      - name: Install Playwright browsers (Chromium + Firefox)
+        run: apps/web/node_modules/.bin/playwright install --with-deps chromium firefox
+
+      - name: Build web app
+        run: npm --prefix apps/web run build:app
+
+      - name: Run full E2E suite — Chromium + Firefox
+        run: npm --prefix apps/web run test:e2e
+        env:
+          CI: "true"
+
+      - name: Upload full Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-full
+          path: |
+            apps/web/test-results/
+            apps/web/playwright-report/

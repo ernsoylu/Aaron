@@ -1,0 +1,229 @@
+{
+  "manifest": {
+    "schema_version": "aaron/1.0.0",
+    "project_id": "proj-fan-latch-p1",
+    "document_revision": "1",
+    "entry_function": "m-fanlatch",
+    "created_at": "2026-11-29T00:00:00Z"
+  },
+  "models": [
+    {
+      "id": "m-fanlatch",
+      "name": "FanLatch",
+      "blocks": [
+        {
+          "id": "blk-temp", "kind": "inport", "name": "temp_raw",
+          "ports": [{"id": "port-temp-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}],
+          "parameters": {}
+        },
+        {
+          "id": "blk-valid", "kind": "inport", "name": "valid",
+          "ports": [{"id": "port-valid-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}],
+          "parameters": {}
+        },
+        {
+          "id": "blk-cutin", "kind": "parameter", "name": "cut_in",
+          "ports": [{"id": "port-cutin-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}],
+          "parameters": {"param_id": "cal-cut-in"}
+        },
+        {
+          "id": "blk-cutout", "kind": "parameter", "name": "cut_out",
+          "ports": [{"id": "port-cutout-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}],
+          "parameters": {"param_id": "cal-cut-out"}
+        },
+        {
+          "id": "blk-delay", "kind": "unit_delay", "name": "prev_cmd",
+          "ports": [
+            {"id": "port-delay-in",  "name": "in",  "direction": "in",  "signal_type": "bool", "direct_feedthrough": false},
+            {"id": "port-delay-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {"initial_value": false}
+        },
+        {
+          "id": "blk-above", "kind": "compare", "name": "above",
+          "ports": [
+            {"id": "port-above-in0", "name": "lhs", "direction": "in",  "signal_type": "i16",  "direct_feedthrough": true},
+            {"id": "port-above-in1", "name": "rhs", "direction": "in",  "signal_type": "i16",  "direct_feedthrough": true},
+            {"id": "port-above-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {"op": ">="}
+        },
+        {
+          "id": "blk-below", "kind": "compare", "name": "below",
+          "ports": [
+            {"id": "port-below-in0", "name": "lhs", "direction": "in",  "signal_type": "i16",  "direct_feedthrough": true},
+            {"id": "port-below-in1", "name": "rhs", "direction": "in",  "signal_type": "i16",  "direct_feedthrough": true},
+            {"id": "port-below-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {"op": "<="}
+        },
+        {
+          "id": "blk-notvalid", "kind": "bool_not", "name": "not_valid",
+          "ports": [
+            {"id": "port-nv-in",  "name": "in",  "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-nv-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-true", "kind": "constant", "name": "TRUE",
+          "ports": [{"id": "port-true-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}],
+          "parameters": {"value": true}
+        },
+        {
+          "id": "blk-false", "kind": "constant", "name": "FALSE",
+          "ports": [{"id": "port-false-out", "name": "out", "direction": "out", "signal_type": "bool", "direct_feedthrough": false}],
+          "parameters": {"value": false}
+        },
+        {
+          "id": "blk-duty100", "kind": "constant", "name": "duty_100",
+          "ports": [{"id": "port-duty100-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}],
+          "parameters": {"value": 100}
+        },
+        {
+          "id": "blk-duty0", "kind": "constant", "name": "duty_0",
+          "ports": [{"id": "port-duty0-out", "name": "out", "direction": "out", "signal_type": "u8", "direct_feedthrough": false}],
+          "parameters": {"value": 0}
+        },
+        {
+          "id": "blk-sw-hold", "kind": "switch", "name": "sw_hold",
+          "ports": [
+            {"id": "port-swh-ctrl",  "name": "control",      "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swh-true",  "name": "true_branch",  "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swh-false", "name": "false_branch", "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swh-out",   "name": "out",          "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-sw-unc", "kind": "switch", "name": "sw_unchecked",
+          "ports": [
+            {"id": "port-swu-ctrl",  "name": "control",      "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swu-true",  "name": "true_branch",  "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swu-false", "name": "false_branch", "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swu-out",   "name": "out",          "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-sw-on", "kind": "switch", "name": "sw_on",
+          "ports": [
+            {"id": "port-swon-ctrl",  "name": "control",      "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swon-true",  "name": "true_branch",  "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swon-false", "name": "false_branch", "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swon-out",   "name": "out",          "direction": "out", "signal_type": "bool", "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-sw-duty", "kind": "switch", "name": "sw_duty",
+          "ports": [
+            {"id": "port-swd-ctrl",  "name": "control",      "direction": "in",  "signal_type": "bool", "direct_feedthrough": true},
+            {"id": "port-swd-true",  "name": "true_branch",  "direction": "in",  "signal_type": "u8",   "direct_feedthrough": true},
+            {"id": "port-swd-false", "name": "false_branch", "direction": "in",  "signal_type": "u8",   "direct_feedthrough": true},
+            {"id": "port-swd-out",   "name": "out",          "direction": "out", "signal_type": "u8",   "direct_feedthrough": false}
+          ],
+          "parameters": {}
+        },
+        {
+          "id": "blk-outport", "kind": "outport", "name": "duty_pct",
+          "ports": [{"id": "port-duty-in", "name": "in", "direction": "in", "signal_type": "u8", "direct_feedthrough": true}],
+          "parameters": {}
+        }
+      ],
+      "connections": [
+        {"id": "c-temp-above",   "from_port": "port-temp-out",    "to_port": "port-above-in0"},
+        {"id": "c-temp-below",   "from_port": "port-temp-out",    "to_port": "port-below-in0"},
+        {"id": "c-cutin-above",  "from_port": "port-cutin-out",   "to_port": "port-above-in1"},
+        {"id": "c-cutout-below", "from_port": "port-cutout-out",  "to_port": "port-below-in1"},
+        {"id": "c-valid-nv",     "from_port": "port-valid-out",   "to_port": "port-nv-in"},
+        {"id": "c-prev-swh",     "from_port": "port-delay-out",   "to_port": "port-swh-false"},
+        {"id": "c-below-swh",    "from_port": "port-below-out",   "to_port": "port-swh-ctrl"},
+        {"id": "c-false-swh",    "from_port": "port-false-out",   "to_port": "port-swh-true"},
+        {"id": "c-above-swu",    "from_port": "port-above-out",   "to_port": "port-swu-ctrl"},
+        {"id": "c-true-swu",     "from_port": "port-true-out",    "to_port": "port-swu-true"},
+        {"id": "c-swh-swu",      "from_port": "port-swh-out",     "to_port": "port-swu-false"},
+        {"id": "c-nv-swon",      "from_port": "port-nv-out",      "to_port": "port-swon-ctrl"},
+        {"id": "c-true-swon",    "from_port": "port-true-out",    "to_port": "port-swon-true"},
+        {"id": "c-swu-swon",     "from_port": "port-swu-out",     "to_port": "port-swon-false"},
+        {"id": "c-on-swd",       "from_port": "port-swon-out",    "to_port": "port-swd-ctrl"},
+        {"id": "c-100-swd",      "from_port": "port-duty100-out", "to_port": "port-swd-true"},
+        {"id": "c-0-swd",        "from_port": "port-duty0-out",   "to_port": "port-swd-false"},
+        {"id": "c-duty-out",     "from_port": "port-swd-out",     "to_port": "port-duty-in"},
+        {"id": "c-on-delay",     "from_port": "port-swon-out",    "to_port": "port-delay-in"}
+      ]
+    }
+  ],
+  "dictionaries": [
+    {
+      "id": "dict-cut-in",
+      "name": "cut_in",
+      "signal_type": "i16",
+      "initial_value": 900,
+      "tunable": true,
+      "c_symbol": "cut_in"
+    },
+    {
+      "id": "dict-cut-out",
+      "name": "cut_out",
+      "signal_type": "i16",
+      "initial_value": 850,
+      "tunable": true,
+      "c_symbol": "cut_out"
+    }
+  ],
+  "tasks": [
+    {"id": "task-10ms", "name": "task_10ms", "period_us": 10000, "offset_us": 0}
+  ],
+  "test_suites": [
+    {
+      "id": "suite-fan-latch-f13",
+      "description": "FanLatch 7-tick F13 fixture — ARN-FIX-003",
+      "oracle_revision": "1",
+      "initial_calibration": {
+        "cal-cut-in": 900,
+        "cal-cut-out": 850
+      },
+      "cases": [
+        {
+          "id": "case-f13",
+          "description": "FanLatch 7-tick F13 trace: temps=[870,900,880,850,870,880,840] valid=[T,T,T,T,F,T,T] -> duty=[0,100,100,0,100,100,0]",
+          "tick_count": 7,
+          "stimuli": {
+            "port-temp-out": [
+              {"tick": "0", "value": 870},
+              {"tick": "1", "value": 900},
+              {"tick": "2", "value": 880},
+              {"tick": "3", "value": 850},
+              {"tick": "4", "value": 870},
+              {"tick": "5", "value": 880},
+              {"tick": "6", "value": 840}
+            ],
+            "port-valid-out": [
+              {"tick": "0", "value": true},
+              {"tick": "1", "value": true},
+              {"tick": "2", "value": true},
+              {"tick": "3", "value": true},
+              {"tick": "4", "value": false},
+              {"tick": "5", "value": true},
+              {"tick": "6", "value": true}
+            ]
+          },
+          "calibration_events": [],
+          "expectations": {
+            "port-swd-out": [
+              {"tick": "0", "value": 0},
+              {"tick": "1", "value": 100},
+              {"tick": "2", "value": 100},
+              {"tick": "3", "value": 0},
+              {"tick": "4", "value": 100},
+              {"tick": "5", "value": 100},
+              {"tick": "6", "value": 0}
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "configs": []
+}

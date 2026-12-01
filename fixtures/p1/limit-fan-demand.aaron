@@ -1,0 +1,87 @@
+{
+  "manifest": {
+    "schema_version": "aaron/1.0.0",
+    "project_id": "proj-limit-fan-demand-p1",
+    "document_revision": "1",
+    "entry_function": "m-lfd",
+    "created_at": "2026-11-29T00:00:00Z"
+  },
+  "models": [
+    {
+      "id": "m-lfd",
+      "name": "LimitFanDemand",
+      "blocks": [
+        {
+          "id": "blk-request", "kind": "inport", "name": "request_pct",
+          "ports": [{"id": "port-req-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}],
+          "parameters": {}
+        },
+        {
+          "id": "blk-sat", "kind": "saturation", "name": "clamp_0_100",
+          "ports": [
+            {"id": "port-sat-in",  "name": "in",  "direction": "in",  "signal_type": "i16", "direct_feedthrough": true},
+            {"id": "port-sat-out", "name": "out", "direction": "out", "signal_type": "i16", "direct_feedthrough": false}
+          ],
+          "parameters": {"lower": 0, "upper": 100}
+        },
+        {
+          "id": "blk-cast", "kind": "cast", "name": "to_u8",
+          "ports": [
+            {"id": "port-cast-in",  "name": "in",  "direction": "in",  "signal_type": "i16", "direct_feedthrough": true},
+            {"id": "port-cast-out", "name": "out", "direction": "out", "signal_type": "u8",  "direct_feedthrough": false}
+          ],
+          "parameters": {"dest_type": "u8"}
+        },
+        {
+          "id": "blk-out", "kind": "outport", "name": "limited_pct",
+          "ports": [{"id": "port-out-in", "name": "in", "direction": "in", "signal_type": "u8", "direct_feedthrough": true}],
+          "parameters": {}
+        }
+      ],
+      "connections": [
+        {"id": "c-req-sat",  "from_port": "port-req-out",  "to_port": "port-sat-in"},
+        {"id": "c-sat-cast", "from_port": "port-sat-out",  "to_port": "port-cast-in"},
+        {"id": "c-cast-out", "from_port": "port-cast-out", "to_port": "port-out-in"}
+      ]
+    }
+  ],
+  "dictionaries": [],
+  "tasks": [
+    {"id": "task-10ms", "name": "task_10ms", "period_us": 10000, "offset_us": 0}
+  ],
+  "test_suites": [
+    {
+      "id": "suite-lfd-f13",
+      "description": "LimitFanDemand F13 fixture — ARN-FIX-001: inputs [-5,0,42,100,130] → [0,0,42,100,100]",
+      "oracle_revision": "1",
+      "initial_calibration": {},
+      "cases": [
+        {
+          "id": "case-f13",
+          "description": "LimitFanDemand F13 trace: inputs [-5,0,42,100,130] -> outputs [0,0,42,100,100]",
+          "tick_count": 5,
+          "stimuli": {
+            "port-req-out": [
+              {"tick": "0", "value": -5},
+              {"tick": "1", "value": 0},
+              {"tick": "2", "value": 42},
+              {"tick": "3", "value": 100},
+              {"tick": "4", "value": 130}
+            ]
+          },
+          "calibration_events": [],
+          "expectations": {
+            "port-out-in": [
+              {"tick": "0", "value": 0},
+              {"tick": "1", "value": 0},
+              {"tick": "2", "value": 42},
+              {"tick": "3", "value": 100},
+              {"tick": "4", "value": 100}
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "configs": []
+}
