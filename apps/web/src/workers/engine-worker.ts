@@ -94,7 +94,8 @@ async function loadWasmModule(): Promise<AaronEngineWasm> {
   // For P0, we use a minimal hand-written loader that directly calls the
   // exported C ABI functions.
   try {
-    const wasmInstance = await WebAssembly.instantiate(wasmBytes, {
+    // Bytes come from WASM_URL, a fixed same-origin asset, not from user input.
+    const wasmInstance = await WebAssembly.instantiate(wasmBytes, { // NOSONAR
       // No imports needed for the pure-computation P0 bundle.
     });
     const exports = wasmInstance.instance.exports as Record<string, unknown>;
@@ -246,6 +247,9 @@ async function handleGenerate(req: GenerateRequest): Promise<GenerateReply> {
 // ---------------------------------------------------------------------------
 
 self.addEventListener("message", (event: MessageEvent) => {
+  // Only the page that started this worker may talk to it (dedicated-worker
+  // messages carry an empty origin; anything else is foreign).
+  if (event.origin && event.origin !== self.location.origin) return;
   const msg = event.data as { type?: string; protocol_version?: unknown };
 
   // Protocol version check (ARN-WASM-002.07).
@@ -257,9 +261,10 @@ self.addEventListener("message", (event: MessageEvent) => {
 
   if (msg.type === "generate") {
     const req = msg as GenerateRequest;
-    handleGenerate(req).then((reply) => {
-      (self as unknown as Worker).postMessage(reply);
-    });
+    const post = (reply: GenerateReply) => (self as unknown as Worker).postMessage(reply);
+    handleGenerate(req).then(post, (err: unknown) =>
+      post({ protocol_version: PROTOCOL_VERSION, job_id: req.job_id, type: "generate_error", error: `engine worker failed: ${String(err)}` })
+    );
   }
   // Other message types (simulate, harness) added in T05/T08.
 });

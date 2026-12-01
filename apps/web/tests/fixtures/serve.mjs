@@ -29,10 +29,18 @@ const MIME_TYPES = {
 const server = http.createServer((req, res) => {
   // Strip query string.
   const urlPath = req.url.split('?')[0];
-  const filePath = path.join(ROOT, urlPath === '/' ? '/index.html' : urlPath);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(urlPath === '/' ? '/index.html' : urlPath);
+  } catch {
+    res.writeHead(400);
+    res.end('Bad request');
+    return;
+  }
+  const filePath = path.resolve(ROOT, '.' + path.posix.normalize(decoded));
 
-  // Security: reject path traversal.
-  if (!filePath.startsWith(ROOT)) {
+  // Security: serve only files inside ROOT (a sibling such as ROOT-evil/ fails too).
+  if (!filePath.startsWith(ROOT + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;

@@ -996,6 +996,7 @@ export function AaronWorkbench(): ReactElement {
                       aria-label={`Close ${path}`}
                       data-testid={`doc-close-${path}`}
                       onClick={(e) => { e.stopPropagation(); closeTab(path); }}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.stopPropagation(); closeTab(path); } }}
                       title="Close (Delete key when the tab is focused)"
                       style={{ padding: "0 4px", borderRadius: 3, color: "var(--mantine-color-dimmed)", cursor: "pointer" }}
                     >

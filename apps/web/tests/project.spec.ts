@@ -132,18 +132,18 @@ test.describe("Project structure", () => {
     await expect(page.getByTestId("pm-row-Brake_ECU")).toContainText("1 model · 1 dictionary · 1 test suite · 1 requirements file");
     await expect(page.getByTestId("pm-open-Brake_ECU")).toBeDisabled();
     await page.getByTestId("pm-more-Brake_ECU").click();
-    await expect(page.getByTestId("pm-delete")).toBeDisabled();
-    await page.getByTestId("pm-duplicate").click();
+    await expect(page.getByTestId("pm-delete-Brake_ECU")).toBeDisabled();
+    await page.getByTestId("pm-duplicate-Brake_ECU").click();
 
     await page.getByTestId("pm-more-Brake_ECU_copy").click();
-    await page.getByTestId("pm-rename").click();
+    await page.getByTestId("pm-rename-Brake_ECU_copy").click();
     await page.getByTestId("pm-rename-input").fill("Brake ECU v2");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("pm-row-Brake_ECU_v2")).toBeVisible();
     await expect(page.getByTestId("pm-row-Brake_ECU_copy")).toHaveCount(0);
 
     await page.getByTestId("pm-more-Brake_ECU_v2").click();
-    await page.getByTestId("pm-delete").click();
+    await page.getByTestId("pm-delete-Brake_ECU_v2").click();
     await expect(page.getByTestId("pm-row-Brake_ECU_v2")).toHaveCount(0);
     await page.getByTestId("undo-btn").click();
     await page.getByTestId("pm-open-Brake_ECU_v2").click();

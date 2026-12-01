@@ -38,7 +38,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache cargo registry and target
         uses: actions/cache@v4
@@ -60,7 +62,7 @@ jobs:
         #   - replay.rs         (F12, F16 CLI parity + exit-code 0/1/2)
 
       - name: Typecheck TypeScript
-        run: npm --prefix apps/web ci && npm --prefix apps/web run typecheck
+        run: npm --prefix apps/web ci --ignore-scripts && npm --prefix apps/web run typecheck
 
       - name: Schema drift check
         run: npm --prefix apps/web run check:schema
@@ -104,10 +106,10 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Install npm dependencies
-        run: npm --prefix apps/web ci
+        run: npm --prefix apps/web ci --ignore-scripts
 
       - name: Install Playwright browsers (Chromium only)
-        run: npx --prefix apps/web playwright install --with-deps chromium
+        run: apps/web/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Typecheck
         run: npm --prefix apps/web run typecheck
@@ -148,10 +150,10 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Install npm dependencies
-        run: npm --prefix apps/web ci
+        run: npm --prefix apps/web ci --ignore-scripts
 
       - name: Install Playwright browsers (Firefox only)
-        run: npx --prefix apps/web playwright install --with-deps firefox
+        run: apps/web/node_modules/.bin/playwright install --with-deps firefox
 
       - name: Typecheck
         run: npm --prefix apps/web run typecheck
@@ -191,10 +193,10 @@ jobs:
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Install npm dependencies
-        run: npm --prefix apps/web ci
+        run: npm --prefix apps/web ci --ignore-scripts
 
       - name: Install Playwright browsers (Chromium + Firefox)
-        run: npx --prefix apps/web playwright install --with-deps chromium firefox
+        run: apps/web/node_modules/.bin/playwright install --with-deps chromium firefox
 
       - name: Build web app
         run: npm --prefix apps/web run build:app

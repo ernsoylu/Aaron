@@ -105,11 +105,19 @@ function drainQueue(): void {
   if (!next) return;
 
   activeJob = next;
-  processJob(next).then((reply) => {
+  const done = (reply: CompileReply) => {
     next.resolve(reply);
     activeJob = null;
     drainQueue();
-  });
+  };
+  // A failed job must still free the queue.
+  processJob(next).then(done, (err: unknown) => done({
+    protocol_version: PROTOCOL_VERSION,
+    job_id: next.request.job_id,
+    type: "compile_reply",
+    status: "compile_error",
+    diagnostic: `compiler worker failed: ${String(err)}`,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +179,9 @@ const cancelledJobs = new Set<string>();
 // ---------------------------------------------------------------------------
 
 self.addEventListener("message", (event: MessageEvent) => {
+  // Only the page that started this worker may talk to it (dedicated-worker
+  // messages carry an empty origin; anything else is foreign).
+  if (event.origin && event.origin !== self.location.origin) return;
   const msg = event.data as { type?: string; protocol_version?: unknown };
 
   if (!isProtocolVersionValid(msg)) {

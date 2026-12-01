@@ -9,8 +9,9 @@ import type { ScalarType } from "../schema/types";
 const INT_RANGE: Partial<Record<ScalarType, [number, number]>> = {
   i8: [-128, 127], u8: [0, 255], i16: [-32768, 32767], u16: [0, 65535],
   i32: [-2147483648, 2147483647], u32: [0, 4294967295],
-  // ponytail: i64/u64 limits beyond 2^53 are not exactly representable in JS numbers
-  i64: [-9223372036854775808, 9223372036854775807], u64: [0, 18446744073709551615],
+  // ponytail: i64/u64 limits are not exactly representable in JS numbers; the
+  // upper bounds round to 2^63 and 2^64 (written so, to make that explicit).
+  i64: [-(2 ** 63), 2 ** 63], u64: [0, 2 ** 64],
 };
 
 export const isFloatType = (t: ScalarType) => t === "f32" || t === "f64";

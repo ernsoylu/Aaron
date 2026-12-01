@@ -221,9 +221,9 @@ function ProjectList(props: ProjectManagerProps): ReactElement {
                           </ActionIcon>
                         </Menu.Target>
                         <Menu.Dropdown>
-                          <Menu.Item onClick={() => setRenaming({ name, value: name, error: null })} data-testid="pm-rename">Rename…</Menu.Item>
-                          <Menu.Item onClick={() => props.onDuplicate(name)} data-testid="pm-duplicate">Duplicate</Menu.Item>
-                          <Menu.Item onClick={() => props.onExport(name)} data-testid="pm-export">Export as .zip</Menu.Item>
+                          <Menu.Item onClick={() => setRenaming({ name, value: name, error: null })} data-testid={`pm-rename-${name}`}>Rename…</Menu.Item>
+                          <Menu.Item onClick={() => props.onDuplicate(name)} data-testid={`pm-duplicate-${name}`}>Duplicate</Menu.Item>
+                          <Menu.Item onClick={() => props.onExport(name)} data-testid={`pm-export-${name}`}>Export as .zip</Menu.Item>
                           <Menu.Divider />
                           <Menu.Item
                             color="red"
@@ -233,7 +233,7 @@ function ProjectList(props: ProjectManagerProps): ReactElement {
                               props.onDelete(name);
                               offerUndo({ label: `Deleted ${name}`, restore: () => props.onRestore(r) });
                             }}
-                            data-testid="pm-delete"
+                            data-testid={`pm-delete-${name}`}
                           >
                             Delete
                           </Menu.Item>

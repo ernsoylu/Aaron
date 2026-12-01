@@ -29,11 +29,19 @@ function drainQueue() {
   const next = pendingJobs.shift();
   if (!next) return;
   activeJob = next;
-  processJob(next).then((reply) => {
+  const done = (reply) => {
     self.postMessage(reply);
     activeJob = null;
     drainQueue();
-  });
+  };
+  // A failed job must still free the queue.
+  processJob(next).then(done, (err) => done({
+    protocol_version: PROTOCOL_VERSION,
+    job_id: next.request.job_id,
+    type: 'compile_reply',
+    status: 'compile_error',
+    diagnostic: `compiler worker failed: ${String(err)}`,
+  }));
 }
 
 async function processJob(job) {
