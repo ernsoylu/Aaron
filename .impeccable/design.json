@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30T22:10:00Z",
+  "title": "Design System: Aaron Workbench",
+  "extensions": {
+    "colorMeta": {
+      "drafting-blue": { "role": "primary", "displayName": "Drafting Blue", "canonical": "#1971c2", "tonalRamp": ["#1864ab", "#1971c2", "#1c7ed6", "#228be6", "#4dabf7", "#74c0fc", "#a5d8ff", "#e7f5ff"] },
+      "drafting-blue-deep": { "role": "primary", "displayName": "Drafting Blue Deep", "canonical": "#1864ab" },
+      "drafting-blue-wash": { "role": "primary", "displayName": "Drafting Blue Wash", "canonical": "rgba(25, 113, 194, 0.1)" },
+      "sheet-white": { "role": "neutral", "displayName": "Sheet White", "canonical": "#ffffff" },
+      "margin-grey": { "role": "neutral", "displayName": "Margin Grey", "canonical": "#f8f9fa", "tonalRamp": ["#212529", "#343a40", "#495057", "#868e96", "#ced4da", "#dee2e6", "#f1f3f5", "#f8f9fa"] },
+      "title-block-grey": { "role": "neutral", "displayName": "Title-Block Grey", "canonical": "#f1f3f5" },
+      "rule-line": { "role": "neutral", "displayName": "Rule Line", "canonical": "#dee2e6" },
+      "input-stroke": { "role": "neutral", "displayName": "Input Stroke", "canonical": "#ced4da" },
+      "ink": { "role": "neutral", "displayName": "Ink", "canonical": "#000000" },
+      "annotation-grey": { "role": "neutral", "displayName": "Annotation Grey", "canonical": "#5c636a" },
+      "placeholder-grey": { "role": "neutral", "displayName": "Placeholder Grey", "canonical": "#6f767e" },
+      "verdict-pass": { "role": "status", "displayName": "Verdict Pass", "canonical": "#237a36", "tonalRamp": ["#14451f", "#1d6a2e", "#237a36", "#2b8a3e", "#40c057", "#8ce99a", "#d3f9d8", "#ebfbee"] },
+      "verdict-fail": { "role": "status", "displayName": "Verdict Fail", "canonical": "#c92a2a", "tonalRamp": ["#7a1919", "#b02525", "#c92a2a", "#e03131", "#ff6b6b", "#ffa8a8", "#ffe3e3", "#fff5f5"] },
+      "caution-rust": { "role": "status", "displayName": "Caution Rust", "canonical": "#b8420a", "tonalRamp": ["#6e2806", "#9f3908", "#b8420a", "#d9480f", "#fd7e14", "#ffc078", "#ffe8cc", "#fff4e6"] },
+      "search-amber": { "role": "status", "displayName": "Search Amber", "canonical": "#fcc419" },
+      "requirement-violet": { "role": "status", "displayName": "Requirement Violet", "canonical": "#6741d9" },
+      "signal-bool": { "role": "data", "displayName": "Signal: bool", "canonical": "#74c0fc" },
+      "signal-i8": { "role": "data", "displayName": "Signal: i8", "canonical": "#c0eb75" },
+      "signal-i16": { "role": "data", "displayName": "Signal: i16", "canonical": "#a9e34b" },
+      "signal-i32": { "role": "data", "displayName": "Signal: i32", "canonical": "#82c91e" },
+      "signal-i64": { "role": "data", "displayName": "Signal: i64", "canonical": "#5c940d" },
+      "signal-u8": { "role": "data", "displayName": "Signal: u8", "canonical": "#ffa94d" },
+      "signal-u16": { "role": "data", "displayName": "Signal: u16", "canonical": "#ff922b" },
+      "signal-u32": { "role": "data", "displayName": "Signal: u32", "canonical": "#f76707" },
+      "signal-u64": { "role": "data", "displayName": "Signal: u64", "canonical": "#d9480f" },
+      "signal-f32": { "role": "data", "displayName": "Signal: f32", "canonical": "#da77f2" },
+      "signal-f64": { "role": "data", "displayName": "Signal: f64", "canonical": "#ae3ec9" }
+    },
+    "typographyMeta": {
+      "title": { "displayName": "Title", "purpose": "Panel titles: selected block name, project name, document headers." },
+      "body": { "displayName": "Body", "purpose": "Menu bar, ribbon tabs, document tabs." },
+      "body-sm": { "displayName": "Body small", "purpose": "Default panel content, table cells, inputs, hints, diagnostics." },
+      "label": { "displayName": "Label", "purpose": "Form field labels; 600 weight on compact buttons." },
+      "label-caps": { "displayName": "Label caps", "purpose": "Uppercase dock headers in annotation grey." },
+      "node-title": { "displayName": "Node title", "purpose": "Block name inside the diagram." },
+      "node-meta": { "displayName": "Node meta", "purpose": "Block kind and italic type cue; the 11px floor." },
+      "mono": { "displayName": "Mono", "purpose": "C preview and JSON editor only." }
+    },
+    "shadows": [
+      { "name": "float", "value": "var(--mantine-shadow-md)", "purpose": "Dropdown menus, popovers and block-search results: layers that float over the work." },
+      { "name": "drawer", "value": "0 4px 16px rgba(0, 0, 0, 0.18)", "purpose": "Compact-mode slide-over drawers only." }
+    ],
+    "motion": [
+      { "name": "dock-slide", "value": "150ms", "purpose": "Dock show/hide and centre-area inset; 0ms under prefers-reduced-motion." },
+      { "name": "canvas-zoom", "value": "150ms", "purpose": "Zoom in/out, 100% and fit view on the diagram canvas." },
+      { "name": "search-flash", "value": "2000ms", "purpose": "How long a found or picked block keeps its amber outline." },
+      { "name": "sim-tick", "value": "120ms", "purpose": "Interval between ticks while a case runs in the simulation panel." }
+    ],
+    "breakpoints": [
+      { "name": "compact", "value": "900px", "purpose": "Below this width the docks become slide-over drawers with a bottom panel switcher." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one primary action per area: Apply, Generate C, Create.",
+      "html": "<button class=\"ds-btn-primary\">Generate C</button>",
+      "css": ".ds-btn-primary { font: 600 12px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; height: 30px; padding: 0 14px; border: 1px solid transparent; border-radius: 4px; background: #1971c2; color: #fff; cursor: pointer; } .ds-btn-primary:hover { background: #1864ab; } .ds-btn-primary:focus-visible { outline: 2px solid #1971c2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Light Button",
+      "kind": "button",
+      "refersTo": "button-light",
+      "description": "Ribbon block-category dropdowns and secondary actions.",
+      "html": "<button class=\"ds-btn-light\">Math ▾</button>",
+      "css": ".ds-btn-light { font: 600 14px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: rgba(25, 113, 194, 0.1); color: #1864ab; cursor: pointer; } .ds-btn-light:hover { background: rgba(25, 113, 194, 0.16); } .ds-btn-light:focus-visible { outline: 2px solid #1971c2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Subtle Button",
+      "kind": "button",
+      "refersTo": "button-subtle",
+      "description": "Menu bar entries and explorer items.",
+      "html": "<button class=\"ds-btn-subtle\">File</button>",
+      "css": ".ds-btn-subtle { font: 600 14px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; height: 26px; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #1f1f1f; cursor: pointer; } .ds-btn-subtle:hover { background: #f1f3f5; } .ds-btn-subtle:focus-visible { outline: 2px solid #1971c2; outline-offset: 2px; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Inspector and editor fields: label above, 30px input.",
+      "html": "<label class=\"ds-field\"><span>Upper limit</span><input class=\"ds-input\" value=\"100\" /></label>",
+      "css": ".ds-field { display: grid; gap: 2px; font: 500 12px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #000; width: 220px; } .ds-input { font: 400 12px/28px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; height: 30px; padding: 0 10px; border: 1px solid #ced4da; border-radius: 4px; background: #fff; color: #000; } .ds-input::placeholder { color: #6f767e; } .ds-input:focus { outline: none; border-color: #1971c2; }"
+    },
+    {
+      "name": "Dock Header",
+      "kind": "nav",
+      "refersTo": "dock-header",
+      "description": "Title strip of a side dock with its hide chevron.",
+      "html": "<div class=\"ds-dock-header\"><span>Properties</span><button aria-label=\"Hide Properties\">›</button></div>",
+      "css": ".ds-dock-header { display: flex; justify-content: space-between; align-items: center; width: 260px; padding: 2px 10px; background: #f1f3f5; border-bottom: 1px solid #dee2e6; font: 700 12px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; text-transform: uppercase; color: #5c636a; } .ds-dock-header button { border: 0; background: transparent; color: #343a40; border-radius: 4px; width: 22px; height: 22px; cursor: pointer; } .ds-dock-header button:hover { background: #e9ecef; }"
+    },
+    {
+      "name": "Block Node",
+      "kind": "custom",
+      "refersTo": "block-node",
+      "description": "The diagram unit: name, kind, type cue and typed ports; the 2px outline carries state.",
+      "html": "<div class=\"ds-node is-selected\"><i class=\"ds-port in\"></i><b>Saturation</b><em>[clamp]</em><select><option>i16</option></select><i class=\"ds-port out\"></i></div>",
+      "css": ".ds-node { position: relative; display: grid; justify-items: center; gap: 2px; min-width: 120px; max-width: 180px; padding: 6px 10px; background: #fff; border: 2px solid #ced4da; border-radius: 6px; font: 400 11px/1.55 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #000; } .ds-node.is-selected { border-color: #1971c2; } .ds-node b { font-size: 12px; } .ds-node em { color: #5c636a; } .ds-node select { font-size: 11px; } .ds-port { position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 50%; border: 1px solid #868e96; background: #a9e34b; } .ds-port.in { left: -6px; } .ds-port.out { right: -6px; }"
+    },
+    {
+      "name": "Verdict Badges",
+      "kind": "chip",
+      "refersTo": "badge-pass",
+      "description": "Filled status pills for test verdicts and requirement status.",
+      "html": "<span class=\"ds-badge pass\">pass</span> <span class=\"ds-badge fail\">fail</span> <span class=\"ds-badge idle\">not run</span>",
+      "css": ".ds-badge { display: inline-block; padding: 0 8px; border-radius: 1000px; font: 700 11px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; text-transform: uppercase; color: #fff; } .ds-badge.pass { background: #237a36; } .ds-badge.fail { background: #c92a2a; } .ds-badge.idle { background: #343a40; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Engineering Drawing",
+    "overview": "Aaron reads like a well-kept technical drawing sheet. The work, the block diagram, sits on a white field; everything around it is margin and title block: quiet greys, fine rules, and small precise labels. Hierarchy comes from annotation (weight, size, position and a thin rule) rather than from fills, shadows or colour. The eye should land on the diagram, then on the one thing that is selected or wrong.\n\nThe system is compact and exact. Controls are small (26–30px tall), corners are tight, borders are hairlines and nothing floats at rest. It is built on Mantine's primitives and follows the conventions of established model-based-design tools so engineers feel at home, while keeping its own identity. Density is a feature: an engineer should see the model, its properties and its diagnostics at once.\n\nColour is a measurement, not a mood. Hue appears only where it carries information: the type of a signal, a verdict, a selection or focus, a requirement link, a search hit. A screen with no errors and nothing selected is almost entirely ink on paper.",
+    "keyCharacteristics": [
+      "Light, flat, white working field framed by grey chrome.",
+      "Compact controls (26–30px), 4px corners, 1px rules, no resting shadows.",
+      "The platform's own system UI face; monospace only for code, JSON and data.",
+      "Hue reserved for signal types, verdicts, selection/focus and links.",
+      "Every text and status colour meets WCAG AA; nothing functional below 11px."
+    ],
+    "rules": [
+      { "name": "The Signal-Only Hue Rule", "body": "Hue is allowed only for signal type, verdict/status, selection and focus, requirement links and search highlight. No decorative colour, no colour-coded sections, no tinted panels for atmosphere.", "section": "colors" },
+      { "name": "The Token-Only Rule", "body": "Components reference Mantine variables (`var(--mantine-color-…)`) or theme colour names, never hex. New hues are added to the theme in `apps/web/src/main.tsx`, checked to 4.5:1, then used.", "section": "colors" },
+      { "name": "The 11px Floor Rule", "body": "No functional text, including type selects, badges, cues, attribution and table cells, renders below 11px.", "section": "typography" },
+      { "name": "The Numbers Line Up Rule", "body": "Tables, tick counters and the zoom readout use tabular numerals.", "section": "typography" },
+      { "name": "The Sheet and Margin Rule", "body": "The thing being edited sits on white; the chrome that frames it is grey. A new panel or document follows the same split.", "section": "layout" },
+      { "name": "The Flat Sheet Rule", "body": "If it does not float over other content, it has no shadow.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do keep the canvas and documents white and the chrome grey (The Sheet and Margin Rule).",
+      "Do use the theme's status colours (`green`, `red`, `orange`) for verdicts and diagnostics: they are pre-tuned to AA.",
+      "Do pair every colour cue with text: type names on ports, ✓/✗ glyphs with verdict colours.",
+      "Do keep controls compact: 26px for toolbar buttons, 30px for inputs and primary actions, 4px corners.",
+      "Do honour reduced motion: dock slides drop to 0ms; keep transitions at 150ms or less otherwise."
+    ],
+    "donts": [
+      "Don't make the workbench dark by default; a dark theme may only ever be an opt-in.",
+      "Don't use colour decoratively: no tinted sections, accent stripes or colour-coded panels (The Signal-Only Hue Rule).",
+      "Don't bring marketing styling into the workbench: no gradients, glass, oversized type, hero illustrations or card grids.",
+      "Don't hard-code hex values in components (The Token-Only Rule).",
+      "Don't render functional text below 11px (The 11px Floor Rule).",
+      "Don't add resting shadows to panels, blocks or cards (The Flat Sheet Rule)."
+    ]
+  }
+}

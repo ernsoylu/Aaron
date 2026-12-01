@@ -6,10 +6,11 @@
  */
 
 import React, { useState, type ReactElement } from "react";
-import { ActionIcon, Badge, Button, Checkbox, Group, NativeSelect, SegmentedControl, Stack, Table, Text, TextInput, Textarea, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Checkbox, Group, NativeSelect, SegmentedControl, Stack, Table, Text, TextInput, Textarea, Tooltip, UnstyledButton } from "@mantine/core";
 import type { Project } from "../project/project";
 import { linkValid, modelBlocks, testCases, type Link, type Requirement } from "../project/links";
 import type { CaseResult } from "../engine/wasm";
+import { useUndo } from "./useUndo";
 
 export interface BlockPick {
   model: string;
@@ -55,6 +56,7 @@ export function RequirementsEditor(p: Props): ReactElement {
   const [view, setView] = useState<"table" | "matrix">("table");
   const [highlight, setHighlight] = useState(false);
   const [caseChoice, setCaseChoice] = useState("");
+  const [undoBar, offerUndo] = useUndo();
 
   const reqs = doc.requirements;
   const save = (requirements: Requirement[]) => {
@@ -106,6 +108,7 @@ export function RequirementsEditor(p: Props): ReactElement {
           <Button size="xs" onClick={add} data-testid="req-add">Add requirement</Button>
         </Group>
       </Group>
+      {undoBar}
 
       {view === "table" ? (
         <Group align="stretch" wrap="nowrap" gap="xs" style={{ flex: 1, minHeight: 0 }}>
@@ -119,7 +122,10 @@ export function RequirementsEditor(p: Props): ReactElement {
                   <Table.Tr
                     key={i}
                     onClick={() => setSel(i)}
-                    style={{ cursor: "pointer", background: i === sel ? "#e7f5ff" : highlight && missing(i) ? "#fff4e6" : undefined }}
+                    onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSel(i); } }}
+                    tabIndex={0}
+                    aria-selected={i === sel}
+                    style={{ cursor: "pointer", background: i === sel ? "var(--mantine-color-blue-light)" : highlight && missing(i) ? "var(--mantine-color-orange-light)" : undefined }}
                     data-testid={`req-row-${i}`}
                     data-missing={missing(i) || undefined}
                   >
@@ -148,7 +154,12 @@ export function RequirementsEditor(p: Props): ReactElement {
                   style={{ width: 100 }}
                 />
                 <TextInput size="xs" label="Title" value={r.title ?? ""} onChange={(e) => set(sel, { title: e.currentTarget.value })} style={{ flex: 1 }} data-testid="req-title" />
-                <ActionIcon variant="subtle" color="red" aria-label="Delete requirement" onClick={() => { save(reqs.filter((_, j) => j !== sel)); setSel(Math.max(0, sel - 1)); }}>✕</ActionIcon>
+                <ActionIcon variant="subtle" color="red" aria-label={`Delete requirement ${r.id}`} onClick={() => {
+                  const prev = reqs, at = sel;
+                  save(reqs.filter((_, j) => j !== sel));
+                  setSel(Math.max(0, sel - 1));
+                  offerUndo({ label: `Deleted requirement ${r.id}`, restore: () => { save(prev); setSel(at); } });
+                }}>✕</ActionIcon>
               </Group>
               <Textarea size="xs" label="Description" autosize minRows={3} value={r.text} onChange={(e) => set(sel, { text: e.currentTarget.value })} data-testid="req-text" />
               <Text size="xs" fw={700}>Links</Text>
@@ -221,13 +232,13 @@ export function RequirementsEditor(p: Props): ReactElement {
                   <Table.Th key={b.model + b.block} title={b.model} style={{ writingMode: "vertical-rl", whiteSpace: "nowrap" }}>{short(b.model)} › {b.name}</Table.Th>
                 ))}
                 {caseCols.map((c) => (
-                  <Table.Th key={c.test + c.case} title={c.test} style={{ writingMode: "vertical-rl", whiteSpace: "nowrap", background: "#f8f9fa" }}>🧪 {short(c.test)} › {c.case}</Table.Th>
+                  <Table.Th key={c.test + c.case} title={`Test case in ${c.test}`} style={{ writingMode: "vertical-rl", whiteSpace: "nowrap", background: "var(--mantine-color-gray-1)" }}>{short(c.test)} › {c.case}</Table.Th>
                 ))}
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {reqs.map((x, i) => (
-                <Table.Tr key={i} style={highlight && missing(i) ? { background: "#fff4e6" } : undefined} data-testid={`matrix-row-${i}`} data-missing={missing(i) || undefined}>
+                <Table.Tr key={i} style={highlight && missing(i) ? { background: "var(--mantine-color-orange-light)" } : undefined} data-testid={`matrix-row-${i}`} data-missing={missing(i) || undefined}>
                   <Table.Td style={{ whiteSpace: "nowrap" }}>{x.id} {x.title}</Table.Td>
                   {[
                     ...blockCols.map((b): Link => ({ type: "implements", model: b.model, block: b.block })),
@@ -238,13 +249,19 @@ export function RequirementsEditor(p: Props): ReactElement {
                     return (
                       <Table.Td
                         key={key}
-                        onClick={() => toggleLink(i, l)}
-                        style={{ cursor: "pointer", textAlign: "center", color: "#1c7ed6" }}
+                        style={{ padding: 0 }}
                         data-testid={`matrix-cell-${i}-${l.type === "implements" ? l.block : l.case}`}
                         data-linked={on || undefined}
-                        aria-label={`${on ? "Remove" : "Add"} link ${x.id} ↔ ${key}`}
                       >
-                        {on ? "●" : ""}
+                        <UnstyledButton
+                          onClick={() => toggleLink(i, l)}
+                          aria-pressed={on}
+                          aria-label={`Link ${x.id} ↔ ${key}`}
+                          c="blue"
+                          style={{ display: "block", width: "100%", minHeight: 28, minWidth: 28, textAlign: "center" }}
+                        >
+                          {on ? "●" : ""}
+                        </UnstyledButton>
                       </Table.Td>
                     );
                   })}

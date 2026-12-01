@@ -126,9 +126,9 @@ function LibraryBar({ enabled, onInsert }: { enabled: boolean; onInsert(kind: Bl
                 data-testid={`search-result-${k}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { insert(k); setSearch(""); }}
-                style={{ ...ITEM, background: i === focus ? "#e7f5ff" : "transparent" }}
+                style={{ ...ITEM, background: i === focus ? "var(--mantine-color-blue-light)" : "transparent" }}
               >
-                <b>{BLOCK_SPECS[k].label}</b> <span style={{ color: "#868e96" }}>{BLOCK_SPECS[k].category}</span>
+                <b>{BLOCK_SPECS[k].label}</b> <span style={{ color: "var(--mantine-color-dimmed)" }}>{BLOCK_SPECS[k].category}</span>
               </button>
             ))}
           </div>
@@ -191,9 +191,9 @@ function LibraryBar({ enabled, onInsert }: { enabled: boolean; onInsert(kind: Bl
 }
 
 const RESULTS: React.CSSProperties = {
-  position: "absolute", top: "100%", left: 0, zIndex: 400, background: "#fff", border: "1px solid #dee2e6",
-  borderRadius: 4, boxShadow: "0 4px 12px rgba(0,0,0,.15)", minWidth: 220, maxHeight: 300, overflowY: "auto",
+  position: "absolute", top: "100%", left: 0, zIndex: 400, background: "var(--mantine-color-white)", border: "1px solid var(--mantine-color-gray-3)",
+  borderRadius: 4, boxShadow: "var(--mantine-shadow-md)", minWidth: 220, maxHeight: 300, overflowY: "auto",
 };
 const ITEM: React.CSSProperties = {
-  display: "block", width: "100%", textAlign: "left", border: "none", padding: "4px 8px", fontSize: 12, cursor: "pointer",
+  display: "block", width: "100%", textAlign: "left", border: "none", padding: "6px 8px", fontSize: 12, cursor: "pointer", color: "var(--mantine-color-text)",
 };

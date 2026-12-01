@@ -10,6 +10,7 @@ import { ActionIcon, Badge, Button, Checkbox, Group, NativeSelect, Popover, Stac
 import { SCALAR_TYPES, type DictionaryEntry, type ScalarType } from "../schema/types";
 import { parseModelFile, type Project } from "../project/project";
 import { isCIdent, parseValue, showValue } from "./values";
+import { useUndo } from "./useUndo";
 
 type EntryClass = NonNullable<DictionaryEntry["class"]>;
 const CLASSES: EntryClass[] = ["parameter", "signal", "constant"];
@@ -145,6 +146,7 @@ export function DictionaryEditor({ path, text, project, onSave, onReveal }: Prop
   const [rows, setRows] = useState<Row[]>(() => doc.entries.map(toRow));
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState<string>("Saved");
+  const [undoBar, offerUndo] = useUndo();
 
   // Names used by entries in the project's other dictionary files.
   const otherNames = useMemo(
@@ -207,6 +209,7 @@ export function DictionaryEditor({ path, text, project, onSave, onReveal }: Prop
           <Button size="xs" onClick={() => add()} data-testid="dd-add">Add entry</Button>
         </Group>
       </Group>
+      {undoBar}
       <div style={{ flex: 1, overflow: "auto" }}>
         <Table striped highlightOnHover stickyHeader withTableBorder fz="xs" data-testid="dd-table">
           <Table.Thead>
@@ -266,7 +269,11 @@ export function DictionaryEditor({ path, text, project, onSave, onReveal }: Prop
                         </Tooltip>
                       )}
                       <ActionIcon size="sm" variant="subtle" onClick={() => add(r)} aria-label={`Duplicate ${r.name}`}>⧉</ActionIcon>
-                      <ActionIcon size="sm" variant="subtle" color="red" onClick={() => update(rows.filter((_, j) => j !== i))} aria-label={`Delete ${r.name}`} data-testid={`dd-delete-${i}`}>✕</ActionIcon>
+                      <ActionIcon size="sm" variant="subtle" color="red" onClick={() => {
+                          const prev = rows;
+                          update(rows.filter((_, j) => j !== i));
+                          offerUndo({ label: `Deleted entry ${r.name}`, restore: () => update(prev) });
+                        }} aria-label={`Delete ${r.name}`} data-testid={`dd-delete-${i}`}>✕</ActionIcon>
                     </Group>
                   </Table.Td>
                 </Table.Tr>

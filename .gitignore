@@ -25,3 +25,6 @@ apps/web/playwright-report/
 
 # Stray Playwright artifacts when run from the repo root
 /test-results/
+
+# Local CodeGraph index (rebuild with `codegraph init -i`)
+/.codegraph/

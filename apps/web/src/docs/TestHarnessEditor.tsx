@@ -21,6 +21,7 @@ import {
   type CaseResult, type EngineCase, type EngineModel, type ModelInterface, type Sample, type SignalJson,
 } from "../engine/wasm";
 import { dictionaryCalibration } from "./DictionaryEditor";
+import { useUndo } from "./useUndo";
 import { parseValue, showValue } from "./values";
 
 // ─── File format ────────────────────────────────────────────────────────────
@@ -139,6 +140,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
   const [ifaceError, setIfaceError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [undoBar, offerUndo] = useUndo();
   // Manual columns and expected values are edited as text per tick.
   const [manual, setManual] = useState<Record<string, Record<string, string[]>>>({});
   const [expectedText, setExpectedText] = useState<Record<string, string[]>>({});
@@ -273,6 +275,11 @@ export function TestHarnessEditor(p: Props): ReactElement {
   const result = c ? p.results[c.id] : undefined;
   const failTicks = useMemo(() => new Set(result?.mismatches.map((m) => m.tick) ?? []), [result]);
   const exp = c ? expectedOf(c, n) : [];
+  // Long cases render only the rows in view (plus a buffer); spacer rows keep the scroll height.
+  const [view, setView] = useState({ top: 0, height: 600 });
+  const windowed = n > WINDOW_MIN;
+  const first = windowed ? Math.max(0, Math.floor(view.top / ROW_H) - ROW_BUFFER) : 0;
+  const last = windowed ? Math.min(n, Math.ceil((view.top + view.height) / ROW_H) + ROW_BUFFER) : n;
   // ── Simulation: step/run the selected case on the model, tick by tick ──────
   const [trace, setTrace] = useState<Trace | null>(null);
   const [simTick, setSimTick] = useState(0);
@@ -345,6 +352,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
         </Group>
       </Group>
       {message && <Text size="xs" c={message.ok ? "green" : "red"} data-testid="th-message">{message.text}</Text>}
+      {undoBar}
       {iface && (
         <Text size="xs" c="dimmed" data-testid="th-interface">
           Inputs: {iface.inputs.map((i) => `${i.name}: ${i.type}`).join(", ") || "none"} · Output: {iface.output.name}: {iface.output.type}
@@ -411,9 +419,14 @@ export function TestHarnessEditor(p: Props): ReactElement {
               <ActionIcon
                 variant="subtle"
                 color="red"
-                aria-label="Delete case"
+                aria-label={`Delete case ${c.id}`}
                 data-testid="th-delete-case"
-                onClick={() => { save({ ...doc, cases: doc.cases.filter((_, i) => i !== sel) }); setSel(Math.max(0, sel - 1)); }}
+                onClick={() => {
+                  const prev = doc, at = sel;
+                  save({ ...doc, cases: doc.cases.filter((_, i) => i !== sel) });
+                  setSel(Math.max(0, sel - 1));
+                  offerUndo({ label: `Deleted case ${c.id}`, restore: () => { save(prev); setSel(at); } });
+                }}
               >
                 ✕
               </ActionIcon>
@@ -449,7 +462,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
                       />
                     );
                     return (
-                      <Group key={inp.port_id} gap={4} align="flex-end" wrap="nowrap" style={{ border: "1px solid #dee2e6", borderRadius: 4, padding: "2px 6px" }}>
+                      <Group key={inp.port_id} gap={4} align="flex-end" wrap="nowrap" style={{ border: "1px solid var(--mantine-color-gray-3)", borderRadius: 4, padding: "2px 6px" }}>
                         <Text size="xs" fw={700} style={{ alignSelf: "center" }}>{inp.name}</Text>
                         <NativeSelect
                           size="xs"
@@ -477,7 +490,10 @@ export function TestHarnessEditor(p: Props): ReactElement {
                 </Group>
 
                 {/* Per-tick table: inputs, expected, actual */}
-                <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
+                <div
+                  style={{ flex: 1, minHeight: 0, overflow: "auto" }}
+                  onScroll={windowed ? (e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight }) : undefined}
+                >
                   <Table stickyHeader withTableBorder fz="xs" data-testid="th-table" verticalSpacing={1}>
                     <Table.Thead>
                       <Table.Tr>
@@ -489,12 +505,14 @@ export function TestHarnessEditor(p: Props): ReactElement {
                       </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
-                      {Array.from({ length: n }, (_, t) => {
+                      {first > 0 && <tr aria-hidden="true" style={{ height: first * ROW_H }} />}
+                      {Array.from({ length: last - first }, (_, k) => {
+                        const t = first + k;
                         const bad = failTicks.has(t);
                         return (
                           <Table.Tr
                             key={t}
-                            style={bad ? { background: "#fff5f5" } : t === simTick - 1 ? { background: "#e7f5ff" } : undefined}
+                            style={{ height: ROW_H, ...(bad ? { background: "var(--mantine-color-red-light)" } : t === simTick - 1 ? { background: "var(--mantine-color-blue-light)" } : {}) }}
                             data-testid={`th-row-${t}`}
                             data-current={t === simTick - 1 || undefined}
                           >
@@ -537,20 +555,21 @@ export function TestHarnessEditor(p: Props): ReactElement {
                                 }}
                                 aria-label={`Expected at tick ${t}`}
                                 data-testid={`th-exp-${t}`}
-                                style={{ ...CELL, borderColor: bad ? "#fa5252" : "#dee2e6" }}
+                                style={{ ...CELL, borderColor: bad ? "var(--mantine-color-red-filled)" : "var(--mantine-color-gray-4)" }}
                               />
                             </Table.Td>
                             <Table.Td data-testid={`th-act-${t}`}>{result ? showValue(result.actual[t]) : trace && t < simTick ? showValue(trace.output.values[t]) : ""}</Table.Td>
                             <Table.Td>
                               {result && exp[t]?.trim() ? (
                                 <Tooltip label={bad ? "expected ≠ actual" : "matches"}>
-                                  <span style={{ color: bad ? "#e03131" : "#2f9e44" }}>{bad ? "✗" : "✓"}</span>
+                                  <span style={{ color: bad ? "var(--mantine-color-red-text)" : "var(--mantine-color-green-text)" }}>{bad ? "✗" : "✓"}</span>
                                 </Tooltip>
                               ) : null}
                             </Table.Td>
                           </Table.Tr>
                         );
                       })}
+                      {last < n && <tr aria-hidden="true" style={{ height: (n - last) * ROW_H }} />}
                     </Table.Tbody>
                   </Table>
                 </div>
@@ -562,7 +581,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
 
       {/* ── Simulation: controls, scope and results ─────────────────── */}
       <div
-        style={{ borderTop: "1px solid #dee2e6", height: simOpen ? 240 : 34, flexShrink: 0, display: "flex", flexDirection: "column" }}
+        style={{ borderTop: "1px solid var(--mantine-color-gray-3)", height: simOpen ? "clamp(160px, 36%, 240px)" : 34, flexShrink: 0, display: "flex", flexDirection: "column" }}
         data-testid="sim-panel"
         role="region"
         aria-label="Simulation — controls, scope and test results"
@@ -586,7 +605,7 @@ export function TestHarnessEditor(p: Props): ReactElement {
           <Tooltip label="Run the selected case to the end">
             <Button size="xs" variant="light" color="green" data-testid="sim-run-btn" aria-label="Run simulation" onClick={() => void simRun()} disabled={!canSim || running}>Run</Button>
           </Tooltip>
-          <Button size="xs" variant="light" color="yellow" data-testid="sim-pause-btn" aria-label="Pause simulation" onClick={() => setRunning(false)} disabled={!running}>Pause</Button>
+          <Button size="xs" variant="light" color="orange" data-testid="sim-pause-btn" aria-label="Pause simulation" onClick={() => setRunning(false)} disabled={!running}>Pause</Button>
           <Button size="xs" variant="light" color="red" data-testid="sim-reset-btn" aria-label="Reset simulation to tick 0" onClick={simReset} disabled={!canSim}>Reset</Button>
           <Text size="xs" c="dimmed" data-testid="sim-tick-label" aria-label={`Simulation tick: ${simTick}`}>
             Tick: {simTick} / {n}{running ? " ▶" : ""}
@@ -617,6 +636,12 @@ export function TestHarnessEditor(p: Props): ReactElement {
 }
 
 const SIM_TICK_MS = 120;
+
+/** Tick-table rows are a fixed height so long cases can be windowed. */
+const ROW_H = 26;
+const ROW_BUFFER = 20;
+/** Cases up to this many ticks render every row (no windowing). */
+const WINDOW_MIN = 200;
 
 const toSignal = (x: string): SignalJson => (x === "true" ? true : x === "false" ? false : Number(x));
 const num = (v: SignalJson | undefined) => (typeof v === "boolean" ? Number(v) : typeof v === "number" ? v : NaN);
@@ -659,7 +684,7 @@ function Scope({ trace, tick, ticks }: { trace: Trace | null; tick: number; tick
         {lanes.map((l) => (
           <div key={l.name} style={{ height: LANE_H, fontSize: 11, display: "flex", flexDirection: "column", justifyContent: "center" }} data-testid={`scope-lane-${l.name}`}>
             <span style={{ color: l.color, fontWeight: 700 }}>{l.name}</span>
-            <span style={{ color: "#495057" }} data-testid={`scope-value-${l.name}`}>{showValue(l.values[tick - 1])}</span>
+            <span style={{ color: "var(--mantine-color-dimmed)" }} data-testid={`scope-value-${l.name}`}>{showValue(l.values[tick - 1])}</span>
           </div>
         ))}
       </div>
@@ -670,13 +695,13 @@ function Scope({ trace, tick, ticks }: { trace: Trace | null; tick: number; tick
           const y0 = i * LANE_H;
           return (
             <g key={l.name}>
-              <rect x={0} y={y0 + 2} width={W} height={LANE_H - 4} fill="#f8f9fa" />
-              {l.expected && <path d={path(l.expected, lo, hi, y0)} stroke="#868e96" strokeDasharray="6 4" fill="none" vectorEffect="non-scaling-stroke" />}
+              <rect x={0} y={y0 + 2} width={W} height={LANE_H - 4} style={{ fill: "var(--mantine-color-gray-0)" }} />
+              {l.expected && <path d={path(l.expected, lo, hi, y0)} style={{ stroke: "var(--mantine-color-gray-6)" }} strokeDasharray="6 4" fill="none" vectorEffect="non-scaling-stroke" />}
               <path d={path(l.values, lo, hi, y0)} stroke={l.color} strokeWidth={2} fill="none" vectorEffect="non-scaling-stroke" />
             </g>
           );
         })}
-        <line x1={x(tick)} x2={x(tick)} y1={0} y2={lanes.length * LANE_H} stroke="#adb5bd" vectorEffect="non-scaling-stroke" />
+        <line x1={x(tick)} x2={x(tick)} y1={0} y2={lanes.length * LANE_H} style={{ stroke: "var(--mantine-color-gray-5)" }} vectorEffect="non-scaling-stroke" />
       </svg>
     </div>
   );
@@ -707,7 +732,15 @@ function TestManagerResults({ results, onOpen }: {
         </Table.Thead>
         <Table.Tbody>
           {rows.map(({ path, c }) => (
-            <Table.Tr key={path + c.case_id} style={{ cursor: "pointer" }} onClick={() => onOpen(path, c.case_id)} data-testid={`tm-row-${c.case_id}`}>
+            <Table.Tr
+              key={path + c.case_id}
+              style={{ cursor: "pointer" }}
+              onClick={() => onOpen(path, c.case_id)}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(path, c.case_id); } }}
+              tabIndex={0}
+              aria-label={`Open ${c.case_id} in ${path.split("/").pop()}`}
+              data-testid={`tm-row-${c.case_id}`}
+            >
               <Table.Td>{path.split("/").pop()}</Table.Td>
               <Table.Td>{c.case_id}</Table.Td>
               <Table.Td><Badge size="xs" color={c.verdict === "pass" ? "green" : c.verdict === "unassessed" ? "gray" : "red"}>{c.verdict}</Badge></Table.Td>
@@ -722,4 +755,4 @@ function TestManagerResults({ results, onOpen }: {
 }
 
 
-const CELL: React.CSSProperties = { width: 80, fontSize: 11, padding: "1px 4px", border: "1px solid #dee2e6", borderRadius: 3 };
+const CELL: React.CSSProperties = { width: 80, fontSize: 12, padding: "1px 4px", border: "1px solid var(--mantine-color-gray-4)", borderRadius: 3, fontFamily: "inherit" };

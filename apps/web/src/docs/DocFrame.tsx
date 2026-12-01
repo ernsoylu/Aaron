@@ -25,7 +25,7 @@ export function DocFrame({ path, kind, text, onSave, children }: Props): ReactEl
       <div key={gen} style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
         {view === "json" ? <FileTextEditor path={path} kind={kind} text={text} onApply={onSave} /> : children()}
       </div>
-      <div style={{ display: "flex", justifyContent: "flex-end", padding: "2px 8px", borderTop: "1px solid #e9ecef" }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", padding: "2px 8px", borderTop: "1px solid var(--mantine-color-gray-3)" }}>
         <SegmentedControl
           size="xs"
           value={view}

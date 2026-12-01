@@ -110,6 +110,65 @@ test.describe("Project structure", () => {
     await expect(page.getByTestId("dd-value-0")).toHaveValue("1500");
   });
 
+  test("project manager: template and function name, duplicate, rename, delete with undo", async ({ page }) => {
+    await loadWorkbench(page);
+    await menu(page, "menu-file", "menu-new-project");
+    await page.getByTestId("name-modal-input").fill("Brake ECU");
+    await expect(page.getByRole("dialog")).toContainText("Saved as Brake_ECU.proj");
+    await page.getByTestId("pm-function-name").fill("9bad");
+    await page.getByTestId("name-modal-ok").click();
+    await expect(page.getByRole("dialog")).toContainText("don't start with a digit");
+    await page.getByTestId("pm-function-name").fill("BrakeStep");
+    await page.getByTestId("pm-template-workflow").click();
+    await page.getByTestId("name-modal-ok").click();
+    await expect(page.getByTestId("project-name")).toHaveText("Brake_ECU.proj");
+    for (const f of ["dictionaries/Data.dd", "tests/Tests.test", "requirements/Requirements.req"])
+      await expect(page.getByTestId(`explorer-file-${f}`)).toBeVisible();
+    await openCodeTab(page);
+    await expect(page.getByTestId("function-name-input")).toHaveValue("BrakeStep");
+
+    await menu(page, "menu-file", "menu-manage-projects");
+    await expect(page.getByTestId("pm-row-Untitled")).toHaveCount(0); // blank, so never stored
+    await expect(page.getByTestId("pm-row-Brake_ECU")).toContainText("1 model · 1 dictionary · 1 test suite · 1 requirements file");
+    await expect(page.getByTestId("pm-open-Brake_ECU")).toBeDisabled();
+    await page.getByTestId("pm-more-Brake_ECU").click();
+    await expect(page.getByTestId("pm-delete")).toBeDisabled();
+    await page.getByTestId("pm-duplicate").click();
+
+    await page.getByTestId("pm-more-Brake_ECU_copy").click();
+    await page.getByTestId("pm-rename").click();
+    await page.getByTestId("pm-rename-input").fill("Brake ECU v2");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("pm-row-Brake_ECU_v2")).toBeVisible();
+    await expect(page.getByTestId("pm-row-Brake_ECU_copy")).toHaveCount(0);
+
+    await page.getByTestId("pm-more-Brake_ECU_v2").click();
+    await page.getByTestId("pm-delete").click();
+    await expect(page.getByTestId("pm-row-Brake_ECU_v2")).toHaveCount(0);
+    await page.getByTestId("undo-btn").click();
+    await page.getByTestId("pm-open-Brake_ECU_v2").click();
+    await expect(page.getByTestId("project-name")).toHaveText("Brake_ECU_v2.proj");
+    await expect(page.getByTestId("explorer-file-tests/Tests.test")).toBeVisible();
+  });
+
+  test("removing a file from the project can be undone, entry model included", async ({ page }) => {
+    await loadWorkbench(page);
+    await createViaPrompt(page, "menu-file", "menu-new-project", "Remove");
+    await createViaPrompt(page, "menu-add", "menu-new-test", "Smoke");
+    await page.getByTestId("explorer-remove-models/Model.model").click();
+    await expect(page.getByTestId("explorer-file-models/Model.model")).toHaveCount(0);
+    await expect(page.getByTestId("undo-bar")).toContainText("Removed Model.model");
+    await page.getByTestId("undo-btn").click();
+    await expect(page.getByTestId("explorer-file-models/Model.model")).toContainText("★");
+    await expect(page.locator('[data-doc-path="models/Model.model"]')).toHaveAttribute("aria-selected", "true");
+
+    // Survives a reload: the restored file was saved.
+    await page.waitForTimeout(300);
+    await loadWorkbench(page);
+    await expect(page.getByTestId("explorer-file-models/Model.model")).toBeVisible();
+    await expect(page.getByTestId("explorer-file-tests/Smoke.test")).toBeVisible();
+  });
+
   test("export to .zip and open it again; Generate C builds the entry model", async ({ page }) => {
     await loadWorkbench(page);
     await createViaPrompt(page, "menu-file", "menu-new-project", "RoundTrip");
@@ -130,9 +189,12 @@ test.describe("Project structure", () => {
     const zipPath = await (await download).path();
     expect(zipPath).toBeTruthy();
 
-    // Open the export: same name is stored, so confirm → replace.
-    page.once("dialog", (d) => void d.accept());
+    // Open the export: the name is already stored, so choose: keep both, or replace.
     await page.getByTestId("open-project-files-input").setInputFiles(zipPath!);
+    await page.getByTestId("open-conflict-copy").click();
+    await expect(page.getByTestId("project-status")).toContainText("Opened RoundTrip_2.proj (2 files)");
+    await page.getByTestId("open-project-files-input").setInputFiles(zipPath!);
+    await page.getByTestId("open-conflict-replace").click();
     await expect(page.getByTestId("project-status")).toContainText("Opened RoundTrip.proj (2 files)");
     await expect(page.getByTestId("explorer-file-models/Second.model")).toContainText("★");
     await expect.poll(() => blockCount(page)).toBe(2);

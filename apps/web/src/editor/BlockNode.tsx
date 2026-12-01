@@ -50,7 +50,7 @@ const SIGNAL_COLOR: Record<string, string> = {
 };
 
 function signalColor(type: string): string {
-  return SIGNAL_COLOR[type] ?? "#ced4da";
+  return SIGNAL_COLOR[type] ?? "var(--mantine-color-gray-4)";
 }
 
 // ---------------------------------------------------------------------------
@@ -70,21 +70,20 @@ export function BlockNode({
   const outputPorts = block.ports.filter((p) => p.direction === "out");
 
   const borderColor = hasError
-    ? "#f03e3e"
+    ? "var(--mantine-color-red-filled)"
     : selected
-    ? "#228be6"
+    ? "var(--mantine-color-blue-filled)"
     : highlighted
-    ? "#fab005"
-    : "#dee2e6";
+    ? "var(--mantine-color-yellow-5)"
+    : "var(--mantine-color-gray-4)";
 
   const nodeStyle: React.CSSProperties = {
-    background: "#ffffff",
+    background: "var(--mantine-color-white)",
     border: `2px solid ${borderColor}`,
     borderRadius: 6,
     padding: "6px 10px",
     minWidth: 120,
     maxWidth: 180,
-    fontFamily: "system-ui, sans-serif",
     fontSize: 11,
     position: "relative",
     cursor: "default",
@@ -104,7 +103,7 @@ export function BlockNode({
         <span
           title="Linked to a requirement"
           data-testid={`req-badge-${block.id}`}
-          style={{ position: "absolute", top: -8, right: -8, background: "#7048e8", color: "#fff", borderRadius: 8, fontSize: 9, fontWeight: 700, padding: "0 4px", lineHeight: "14px" }}
+          style={{ position: "absolute", top: -9, right: -9, background: "var(--mantine-color-violet-8)", color: "var(--mantine-color-white)", borderRadius: 9, fontSize: 11, fontWeight: 700, padding: "0 5px", lineHeight: "17px" }}
         >
           R
         </span>
@@ -121,7 +120,7 @@ export function BlockNode({
             background: signalColor(port.signal_type),
             width: 10,
             height: 10,
-            border: "1px solid #868e96",
+            border: "1px solid var(--mantine-color-gray-6)",
           }}
           data-port-id={`${block.id}:${port.name}`}
           data-port-type={port.signal_type}
@@ -133,27 +132,26 @@ export function BlockNode({
 
       {/* Block body */}
       <div style={{ textAlign: "center" }}>
+        {/* The name is the block's identity; the kind shows only when the name differs from it. */}
         <div
           style={{
             fontWeight: 700,
             fontSize: 12,
-            color: "#212529",
+            color: "var(--mantine-color-text)",
             userSelect: "none",
           }}
-        >
-          {spec.label}
-        </div>
-        <div
-          style={{ color: "#6c757d", fontSize: 10, marginTop: 1 }}
           data-testid={`block-name-${block.id}`}
         >
           {block.name}
         </div>
+        {block.name !== spec.label && (
+          <div style={{ color: "var(--mantine-color-dimmed)", fontSize: 11, marginTop: 1 }}>{spec.label}</div>
+        )}
         {/* Non-colour type/rate cue — ARN-WORK-001.06, F15 */}
         <div
           style={{
-            color: "#495057",
-            fontSize: 9,
+            color: "var(--mantine-color-dimmed)",
+            fontSize: 11,
             marginTop: 2,
             fontStyle: "italic",
           }}
@@ -165,7 +163,7 @@ export function BlockNode({
         {groups.map((g, gi) => {
           const current = block.ports.find((p) => p.name === g.ports[0])?.signal_type;
           return (
-            <label key={g.label} style={{ display: "block", fontSize: 9, marginTop: 2 }}>
+            <label key={g.label} style={{ display: "block", fontSize: 11, marginTop: 3 }}>
               {groups.length > 1 ? `${g.label} ` : ""}
               <select
                 className="nodrag"
@@ -173,7 +171,7 @@ export function BlockNode({
                 onChange={(e) => setBlockType(block.id, gi, e.target.value as ScalarType)}
                 data-testid={`block-type-select-${block.id}-${g.label}`}
                 aria-label={`${block.name} ${g.label} type`}
-                style={{ fontSize: 9 }}
+                style={{ fontSize: 11 }}
               >
                 {g.allowed.map((t) => (
                   <option key={t} value={t}>
@@ -198,7 +196,7 @@ export function BlockNode({
             background: signalColor(port.signal_type),
             width: 10,
             height: 10,
-            border: "1px solid #868e96",
+            border: "1px solid var(--mantine-color-gray-6)",
           }}
           data-port-id={`${block.id}:${port.name}`}
           data-port-type={port.signal_type}

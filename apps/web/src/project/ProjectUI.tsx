@@ -13,17 +13,14 @@ import {
   type Project,
   type ProjectFileKind,
 } from "./project";
+import { ProjectManager, type ManagerView, type ProjectManagerProps } from "./ProjectManager";
 
 // ── Menus ───────────────────────────────────────────────────────────────────
 
-interface ProjectMenusProps {
+interface ProjectMenusProps extends Omit<ProjectManagerProps, "view" | "onView" | "current" | "onPickFolder" | "onPickFiles"> {
   project: Project;
-  recent: string[];
-  onNewProject(): void;
   onOpen(files: FileList): void;
   onSave(): void;
-  onExport(): void;
-  onOpenRecent(name: string): void;
   onNewFile(kind: ProjectFileKind): void;
   onAddExisting(files: FileList): void;
 }
@@ -55,31 +52,36 @@ export function ProjectMenus(props: ProjectMenusProps): ReactElement {
   const files = useFilePicker(props.onOpen, { multiple: true, accept: `${PROJECT_EXTS},.zip` }, "open-project-files-input");
   const existing = useFilePicker(props.onAddExisting, { multiple: true, accept: FILE_EXTS }, "add-existing-input");
   const btn = { size: "compact-sm", variant: "subtle", color: "dark" } as const;
+  const [view, setView] = useState<ManagerView | null>(null);
+  const recent = props.stored.map((r) => r.proj.name).filter((n) => n !== props.project.proj.name).slice(0, 5);
   return (
-    <Group gap={2} role="menubar" aria-label="Main menu">
+    <Group gap={2} component="nav" aria-label="Main menu">
       {folder.input}
       {files.input}
       {existing.input}
+      <ProjectManager
+        {...props}
+        view={view}
+        onView={setView}
+        current={props.project.proj.name}
+        onPickFolder={folder.pick}
+        onPickFiles={files.pick}
+      />
       <Menu position="bottom-start" shadow="md">
         <Menu.Target>
           <Button {...btn} data-testid="menu-file">File</Button>
         </Menu.Target>
         <Menu.Dropdown>
-          <Menu.Item onClick={props.onNewProject} data-testid="menu-new-project">New Project…</Menu.Item>
-          <Menu.Item onClick={folder.pick} data-testid="menu-open-project-folder">Open Project Folder…</Menu.Item>
-          <Menu.Item onClick={files.pick} data-testid="menu-open-project-files">Open Project Files / .zip…</Menu.Item>
+          <Menu.Item onClick={() => setView("new")} data-testid="menu-new-project">New Project…</Menu.Item>
+          <Menu.Item onClick={() => setView("open")} data-testid="menu-open-project">Open…</Menu.Item>
+          <Menu.Item onClick={() => setView("projects")} data-testid="menu-manage-projects">Manage Projects…</Menu.Item>
           <Menu.Divider />
           <Menu.Item onClick={props.onSave} data-testid="menu-save">Save</Menu.Item>
-          <Menu.Item onClick={props.onExport} data-testid="menu-export">Export Project (.zip)</Menu.Item>
-          {props.recent.length > 0 && <Menu.Divider />}
-          {props.recent.length > 0 && <Menu.Label>Stored in this browser</Menu.Label>}
-          {props.recent.map((name) => (
-            <Menu.Item
-              key={name}
-              onClick={() => props.onOpenRecent(name)}
-              disabled={name === props.project.proj.name}
-              data-testid={`menu-recent-${name}`}
-            >
+          <Menu.Item onClick={() => props.onExport(props.project.proj.name)} data-testid="menu-export">Export Project (.zip)</Menu.Item>
+          {recent.length > 0 && <Menu.Divider />}
+          {recent.length > 0 && <Menu.Label>Recent</Menu.Label>}
+          {recent.map((name) => (
+            <Menu.Item key={name} onClick={() => props.onOpenStored(name)} data-testid={`menu-recent-${name}`}>
               {name}
             </Menu.Item>
           ))}
@@ -111,9 +113,11 @@ interface ProjectExplorerProps {
   status: { ok: boolean; text: string } | null;
   onOpenFile(path: string): void;
   onRemoveFile(path: string): void;
+  /** Undo line for the last removed file. */
+  undoBar?: ReactElement | null;
 }
 
-export function ProjectExplorer({ project, activePath, status, onOpenFile, onRemoveFile }: ProjectExplorerProps): ReactElement {
+export function ProjectExplorer({ project, activePath, status, onOpenFile, onRemoveFile, undoBar }: ProjectExplorerProps): ReactElement {
   const entry = project.proj.compiler.entry_model;
   return (
     <Stack p="xs" gap={6} data-testid="left-panel" role="region" aria-label="Project explorer">
@@ -125,6 +129,7 @@ export function ProjectExplorer({ project, activePath, status, onOpenFile, onRem
           {status.text}
         </Text>
       )}
+      {undoBar}
       {FILE_KINDS.map((kind) => {
         const files = project.proj.files.filter((f) => f.kind === kind);
         return (
@@ -243,6 +248,37 @@ export function FileTextEditor({ path, kind, text, onApply }: FileTextEditorProp
         spellCheck={false}
       />
     </Stack>
+  );
+}
+
+// ── Open: name already stored ────────────────────────────────────────────────
+
+export interface OpenConflict {
+  name: string;
+  /** Free name to open it under instead, e.g. Name_2. */
+  copyName: string;
+  resolve(choice: "replace" | "copy" | null): void;
+}
+
+export function OpenConflictModal({ conflict }: { conflict: OpenConflict | null }): ReactElement {
+  return (
+    <Modal opened={conflict !== null} onClose={() => conflict?.resolve(null)} title="Project already stored" size="md">
+      <Stack gap="md">
+        <Text size="sm">
+          This browser already stores a project named <b>{conflict?.name}</b>. Replace it with the one you are
+          opening, or keep both by opening it as <b>{conflict?.copyName}</b>.
+        </Text>
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={() => conflict?.resolve(null)}>Cancel</Button>
+          <Button variant="default" onClick={() => conflict?.resolve("copy")} data-testid="open-conflict-copy">
+            Keep both
+          </Button>
+          <Button color="red" onClick={() => conflict?.resolve("replace")} data-testid="open-conflict-replace">
+            Replace stored project
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
   );
 }
 

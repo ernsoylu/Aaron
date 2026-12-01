@@ -145,19 +145,45 @@ export function validateContent(kind: ProjectFileKind, text: string): string | n
 
 // ── Mutations (all return a new Project; throw Error with a user message) ────
 
-export function newProject(name: string): Project {
+/** "model": one empty model; "workflow": also a dictionary, a test suite and requirements. */
+export type ProjectTemplate = "model" | "workflow";
+
+export interface NewProjectOptions {
+  name: string;
+  functionName?: string;
+  template?: ProjectTemplate;
+}
+
+/** A valid C identifier for the generated function. */
+export const isCIdentifier = (s: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
+
+export function newProject(name: string, opts: Omit<NewProjectOptions, "name"> = {}): Project {
   const clean = cleanName(name);
   if (!clean) throw new Error("Project name is empty");
+  const fn = opts.functionName ?? "MyFunction";
+  if (!isCIdentifier(fn)) throw new Error(`'${fn}' is not a valid C function name`);
   const model = `${KIND_INFO.model.dir}/Model${KIND_INFO.model.ext}`;
-  return {
+  let p: Project = {
     proj: {
       format: PROJ_FORMAT,
       name: clean,
-      compiler: { entry_model: model, function_name: "MyFunction" },
+      compiler: { entry_model: model, function_name: fn },
       files: [{ path: model, kind: "model" }],
     },
     contents: { [model]: defaultContent("model", "Model") },
   };
+  if (opts.template === "workflow") {
+    p = addNewFile(p, "dictionary", "Data").project;
+    p = addNewFile(p, "test", "Tests").project;
+    p = addNewFile(p, "requirement", "Requirements").project;
+  }
+  return p;
+}
+
+/** One model with nothing drawn in it, e.g. a fresh Untitled: not worth storing. */
+export function isBlank(p: Project): boolean {
+  const [only, ...rest] = p.proj.files;
+  return !rest.length && only?.kind === "model" && parseModelFile(p.contents[only.path]).model.blocks.length === 0;
 }
 
 /** Add `text` at `path`; the kind comes from the extension. */

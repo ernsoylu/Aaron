@@ -1,0 +1,29 @@
+/* Browser surfaces the components don't draw. Colours come from the theme (main.tsx). */
+
+::selection {
+  background: var(--mantine-color-blue-2);
+  color: var(--mantine-color-black);
+}
+
+/* Numbers in tables, tick counters and the zoom readout line up. */
+table,
+[data-testid="sim-tick-label"],
+[data-testid="canvas-zoom-level"] {
+  font-variant-numeric: tabular-nums;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+/* A11y: keyboard focus on clickable table rows and matrix cells. */
+tr[tabindex]:focus-visible,
+td button:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-filled);
+  outline-offset: -2px;
+}
+
+.react-flow__attribution,
+.react-flow__attribution a {
+  font-size: 11px;
+}

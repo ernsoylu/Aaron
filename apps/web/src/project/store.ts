@@ -9,6 +9,11 @@ const DB_NAME = "aaron-workspace";
 const STORE = "projects";
 const LAST_KEY = "aaron-last-project";
 
+/** A stored project and when it was last saved (absent on old records). */
+export interface StoredProject extends Project {
+  savedAt?: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function db(): Promise<IDBDatabase> {
@@ -30,17 +35,30 @@ async function run<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
   });
 }
 
-export async function saveProject(p: Project): Promise<void> {
+/** Write a record as is (no timestamp, does not become the last project). */
+export async function putProject(p: StoredProject): Promise<void> {
   await run("readwrite", (s) => s.put(p, p.proj.name));
+}
+
+export async function saveProject(p: Project): Promise<void> {
+  await putProject({ proj: p.proj, contents: p.contents, savedAt: Date.now() });
   localStorage.setItem(LAST_KEY, p.proj.name);
 }
 
 export async function loadProject(name: string): Promise<Project | null> {
-  return (await run("readonly", (s) => s.get(name) as IDBRequest<Project | undefined>)) ?? null;
+  const r = await run("readonly", (s) => s.get(name) as IDBRequest<StoredProject | undefined>);
+  return r ? { proj: r.proj, contents: r.contents } : null;
 }
 
-export async function listProjects(): Promise<string[]> {
-  return (await run("readonly", (s) => s.getAllKeys())).map(String).sort();
+/** Every stored project, most recently saved first. */
+// ponytail: reads every project's contents; keep a separate metadata store if this gets slow.
+export async function listProjects(): Promise<StoredProject[]> {
+  const all = await run("readonly", (s) => s.getAll() as IDBRequest<StoredProject[]>);
+  return all.sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0) || a.proj.name.localeCompare(b.proj.name));
+}
+
+export async function deleteProject(name: string): Promise<void> {
+  await run("readwrite", (s) => s.delete(name));
 }
 
 export function lastProjectName(): string | null {

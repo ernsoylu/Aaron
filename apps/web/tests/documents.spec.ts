@@ -72,6 +72,31 @@ test.describe("Document editors", () => {
     await expect(page.locator("[data-doc-path]")).toHaveCount(3);
   });
 
+  test("deleting a dictionary entry or requirement can be undone", async ({ page }) => {
+    await loadWorkbench(page);
+    await createViaPrompt(page, "menu-file", "menu-new-project", "Undo");
+    await createViaPrompt(page, "menu-add", "menu-new-dictionary", "Cal");
+    await page.getByTestId("dd-add").click();
+    await page.getByTestId("dd-add").click();
+    await expect(page.locator('[data-testid^="dd-row-"]')).toHaveCount(2);
+    await page.getByTestId("dd-delete-0").click();
+    await expect(page.locator('[data-testid^="dd-row-"]')).toHaveCount(1);
+    await expect(page.getByTestId("undo-bar")).toContainText("Deleted entry");
+    await page.getByTestId("undo-btn").click();
+    await expect(page.locator('[data-testid^="dd-row-"]')).toHaveCount(2);
+    await expect(page.getByTestId("undo-bar")).toHaveCount(0);
+    await expect(page.getByTestId("dd-status")).toHaveText("Saved");
+
+    await createViaPrompt(page, "menu-add", "menu-new-requirement", "R");
+    await page.getByTestId("req-add").click();
+    await expect(page.locator('[data-testid^="req-row-"]')).toHaveCount(2);
+    await panel(page).getByLabel("Delete requirement REQ-002").click();
+    await expect(page.locator('[data-testid^="req-row-"]')).toHaveCount(1);
+    await page.getByTestId("undo-btn").click();
+    await expect(page.locator('[data-testid^="req-row-"]')).toHaveCount(2);
+    await expect(page.getByTestId("req-id")).toHaveValue("REQ-002");
+  });
+
   test("dictionary entry binds a Parameter block; Where used reveals it", async ({ page }) => {
     await loadWorkbench(page);
     await createViaPrompt(page, "menu-file", "menu-new-project", "Dict");

@@ -65,8 +65,9 @@ import {
   Text,
   Tooltip,
   ActionIcon,
+  UnstyledButton,
 } from "@mantine/core";
-import { useViewportSize } from "@mantine/hooks";
+import { useReducedMotion, useViewportSize } from "@mantine/hooks";
 
 import {
   KIND_INFO,
@@ -77,6 +78,8 @@ import {
   importFiles,
   kindOfPath,
   newProject,
+  isBlank,
+  type NewProjectOptions,
   parseModelFile,
   removeFile,
   setCompiler,
@@ -89,6 +92,8 @@ import {
   CompilerOptionsForm,
   FileTextEditor,
   NameModal,
+  OpenConflictModal,
+  type OpenConflict,
   ProjectExplorer,
   ProjectMenus,
   type NamePrompt,
@@ -101,6 +106,7 @@ import { BLOCK_PARAMS, BLOCK_SPECS, coerceValue, defaultParams, fieldType, getPo
 import { BLOCK_DRAG_MIME, Ribbon, type DockKey } from "./ribbon/Ribbon";
 import { generateP1 } from "./engine/wasm";
 import { DocFrame } from "./docs/DocFrame";
+import { useUndo } from "./docs/useUndo";
 import { DictionaryEditor, projectEntries } from "./docs/DictionaryEditor";
 import { TestHarnessEditor } from "./docs/TestHarnessEditor";
 import type { CaseResult } from "./engine/wasm";
@@ -291,6 +297,7 @@ const KIND_ICON: Record<ProjectFileKind, string> = { model: "◧", dictionary: "
 export function AaronWorkbench(): ReactElement {
   const { width } = useViewportSize();
   const isCompact = width > 0 && width < 900;
+  const dockMs = useReducedMotion() ? 0 : DOCK_MS;
 
   // ── Docks ─────────────────────────────────────────────────────────────────
   const [docks, setDocks] = useState<Docks>(loadDocks);
@@ -368,6 +375,8 @@ export function AaronWorkbench(): ReactElement {
   /** Every mounted diagram editor, by model path. */
   const editorsRef = useRef(new Map<string, DiagramHandle>());
   const [selectedBlock, setSelectedBlock] = useState<Block | null>(null);
+  /** Diagnostics of the model on screen (published by its FlowEditor). */
+  const [diags, setDiags] = useState<DiagnosticEntry[]>([]);
   const [project, setProject] = useState<Project>(() => newProject("Untitled"));
   const projectRef = useRef(project);
   const [tabs, setTabs] = useState<DocTabs>(() => loadTabs(project));
@@ -375,8 +384,10 @@ export function AaronWorkbench(): ReactElement {
   const [lastModel, setLastModel] = useState<string | null>(() => tabs.open.find((t) => kindOfPath(t) === "model") ?? null);
   const activePath = tabs.active;
   const [projectStatus, setProjectStatus] = useState<{ ok: boolean; text: string } | null>(null);
-  const [recent, setRecent] = useState<string[]>([]);
+  const [stored, setStored] = useState<store.StoredProject[]>([]);
   const [namePrompt, setNamePrompt] = useState<NamePrompt | null>(null);
+  const [openConflict, setOpenConflict] = useState<OpenConflict | null>(null);
+  const [fileUndoBar, offerFileUndo] = useUndo();
   // Bumped when a project is (re)loaded so the document editors remount.
   const [loadGen, setLoadGen] = useState(0);
 
@@ -385,7 +396,7 @@ export function AaronWorkbench(): ReactElement {
   }, [tabs, project.proj.name]);
 
   const refreshRecent = useCallback(() => {
-    store.listProjects().then(setRecent, () => {});
+    store.listProjects().then(setStored, () => {});
   }, []);
 
   /** Open `path` in a center tab (or focus its tab). */
@@ -441,7 +452,7 @@ export function AaronWorkbench(): ReactElement {
   const loadProjectIntoWorkbench = useCallback(async (p: Project, text: string, saveCurrent = true) => {
     window.clearTimeout(saveTimer.current);
     const cur = flushed();
-    if (saveCurrent && cur.proj.name !== p.proj.name) await store.saveProject(cur);
+    if (saveCurrent && cur.proj.name !== p.proj.name && !isBlank(cur)) await store.saveProject(cur);
     editorsRef.current.clear();
     commit(p);
     const t = loadTabs(p);
@@ -451,7 +462,8 @@ export function AaronWorkbench(): ReactElement {
     setLoadGen((g) => g + 1);
     setGenerated(null);
     setProjectStatus({ ok: true, text });
-  }, [flushed, commit]);
+    offerFileUndo(null);
+  }, [flushed, commit, offerFileUndo]);
 
   // Reopen the last project on start.
   useEffect(() => {
@@ -494,23 +506,64 @@ export function AaronWorkbench(): ReactElement {
     window.setTimeout(attempt, 0);
   }, [openFile]);
 
-  const handleNewProject = useCallback(() => {
-    setNamePrompt({
-      title: "New project",
-      initial: "",
-      submit: async (name) => {
-        try {
-          const p = newProject(name);
-          if ((await store.listProjects()).includes(p.proj.name))
-            return `A project named ${p.proj.name} is already stored; open it from the File menu`;
-          await loadProjectIntoWorkbench(p, `Created ${p.proj.name}.proj`);
-          return null;
-        } catch (e) {
-          return (e as Error).message;
-        }
-      },
-    });
+  const handleCreateProject = useCallback(async (o: NewProjectOptions): Promise<string | null> => {
+    try {
+      const p = newProject(o.name, o);
+      if ((await store.listProjects()).some((r) => r.proj.name === p.proj.name))
+        return `A project named ${p.proj.name} is already stored in this browser`;
+      await loadProjectIntoWorkbench(p, `Created ${p.proj.name}.proj`);
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
   }, [loadProjectIntoWorkbench]);
+
+  /** Rename a stored project (the open one included); its tab layout moves with it. */
+  const handleRenameProject = useCallback(async (from: string, to: string): Promise<string | null> => {
+    const name = cleanName(to);
+    if (!name) return "Project name is empty";
+    if (name === from) return null;
+    const all = await store.listProjects();
+    if (all.some((r) => r.proj.name === name)) return `A project named ${name} is already stored`;
+    const tabsRaw = localStorage.getItem(tabsKey(from));
+    if (tabsRaw) localStorage.setItem(tabsKey(name), tabsRaw);
+    if (from === projectRef.current.proj.name) {
+      const p = flushed();
+      await store.saveProject({ ...p, proj: { ...p.proj, name } });
+      commit({ ...p, proj: { ...p.proj, name } });
+      setProjectStatus({ ok: true, text: `Renamed to ${name}.proj` });
+    } else {
+      const r = all.find((x) => x.proj.name === from);
+      if (!r) return `${from} is not stored`;
+      await store.putProject({ ...r, proj: { ...r.proj, name } });
+    }
+    localStorage.removeItem(tabsKey(from));
+    await store.deleteProject(from);
+    refreshRecent();
+    return null;
+  }, [flushed, commit, refreshRecent]);
+
+  const handleDuplicateProject = useCallback(async (name: string) => {
+    const all = await store.listProjects();
+    const src = name === projectRef.current.proj.name ? flushed() : all.find((r) => r.proj.name === name);
+    if (!src) return;
+    const taken = new Set(all.map((r) => r.proj.name));
+    let copy = `${name}_copy`;
+    for (let n = 2; taken.has(copy); n++) copy = `${name}_copy${n}`;
+    await store.putProject({ proj: { ...src.proj, name: copy }, contents: src.contents, savedAt: Date.now() });
+    refreshRecent();
+  }, [flushed, refreshRecent]);
+
+  const handleDeleteProject = useCallback(async (name: string) => {
+    if (name === projectRef.current.proj.name) return; // the manager disables this
+    await store.deleteProject(name);
+    refreshRecent();
+  }, [refreshRecent]);
+
+  const handleRestoreProject = useCallback(async (p: store.StoredProject) => {
+    await store.putProject(p);
+    refreshRecent();
+  }, [refreshRecent]);
 
   const handleOpen = useCallback(async (list: FileList) => {
     try {
@@ -527,12 +580,16 @@ export function AaronWorkbench(): ReactElement {
         }
       }
       let p = importFiles(files);
-      const stored = await store.listProjects();
-      if (stored.includes(p.proj.name) &&
-          !window.confirm(`A project named ${p.proj.name} is already stored in this browser. Replace it?\n(Cancel opens it under a new name.)`)) {
+      const names = (await store.listProjects()).map((r) => r.proj.name);
+      if (names.includes(p.proj.name)) {
         let n = 2;
-        while (stored.includes(`${p.proj.name}_${n}`)) n++;
-        p = { ...p, proj: { ...p.proj, name: `${p.proj.name}_${n}` } };
+        while (names.includes(`${p.proj.name}_${n}`)) n++;
+        const copyName = `${p.proj.name}_${n}`;
+        const choice = await new Promise<"replace" | "copy" | null>((resolve) =>
+          setOpenConflict({ name: p.proj.name, copyName, resolve: (c) => { setOpenConflict(null); resolve(c); } })
+        );
+        if (!choice) return;
+        if (choice === "copy") p = { ...p, proj: { ...p.proj, name: copyName } };
       }
       await loadProjectIntoWorkbench(p, `Opened ${p.proj.name}.proj (${p.proj.files.length} files)`);
     } catch (e) {
@@ -540,7 +597,7 @@ export function AaronWorkbench(): ReactElement {
     }
   }, [loadProjectIntoWorkbench]);
 
-  const handleOpenRecent = useCallback(async (name: string) => {
+  const handleOpenStored = useCallback(async (name: string) => {
     try {
       const p = await store.loadProject(name);
       if (!p) throw new Error(`${name} is not stored`);
@@ -555,8 +612,9 @@ export function AaronWorkbench(): ReactElement {
     setProjectStatus({ ok: true, text: `Saved ${projectRef.current.proj.name}.proj` });
   }, [flushed, commit]);
 
-  const handleExport = useCallback(() => {
-    const p = flushed();
+  const handleExport = useCallback(async (name: string) => {
+    const p = name === projectRef.current.proj.name ? flushed() : await store.loadProject(name);
+    if (!p) return;
     const files = Object.fromEntries(
       Object.entries(exportFiles(p)).map(([path, text]) => [`${p.proj.name}/${path}`, text])
     );
@@ -599,10 +657,23 @@ export function AaronWorkbench(): ReactElement {
   }, [flushed, commit]);
 
   const handleRemoveFile = useCallback((path: string) => {
-    if (!window.confirm(`Remove ${path} from the project? Its content is deleted.`)) return;
-    commit(removeFile(flushed(), path));
+    const before = flushed();
+    const i = before.proj.files.findIndex((f) => f.path === path);
+    commit(removeFile(before, path));
     closeTab(path);
-  }, [flushed, commit, closeTab]);
+    offerFileUndo({
+      label: `Removed ${path.split("/").pop()}`,
+      restore: () => {
+        const cur = flushed();
+        // Only into the same project, and not over a file re-added since.
+        if (cur.proj.name !== before.proj.name || cur.contents[path] !== undefined) return;
+        const files = [...cur.proj.files];
+        files.splice(Math.min(i, files.length), 0, before.proj.files[i]);
+        const compiler = before.proj.compiler.entry_model === path ? { ...cur.proj.compiler, entry_model: path } : cur.proj.compiler;
+        commit({ proj: { ...cur.proj, files, compiler }, contents: { ...cur.contents, [path]: before.contents[path] } }, path);
+      },
+    });
+  }, [flushed, commit, closeTab, offerFileUndo]);
 
   // ── C generation ──────────────────────────────────────────────────────────
   const [generated, setGenerated] = useState<GenerateResult | null>(null);
@@ -758,7 +829,7 @@ export function AaronWorkbench(): ReactElement {
   /** Center edge: the open panel's width, the collapsed rail, or 0 when compact. */
   const edge = (k: DockKey, size: number) => (isCompact ? "0px" : size ? `${size * 100}%` : `${RAIL}px`);
   const animate = Date.now() - resizedAt.current > 300;
-  const inset = animate ? `left ${DOCK_MS}ms, right ${DOCK_MS}ms` : "none";
+  const inset = animate && dockMs ? `left ${dockMs}ms, right ${dockMs}ms` : "none";
 
   /** react-dock props: docked edges on desktop, slide-over drawers below 900 px. */
   const dockProps = (k: DockKey, compactSize: number) =>
@@ -778,13 +849,13 @@ export function AaronWorkbench(): ReactElement {
           zIndex: 50,
         };
   const dockStyle = (border: "borderLeft" | "borderRight"): React.CSSProperties => ({
-    background: "#f8f9fa",
-    [border]: "1px solid #dee2e6",
-    boxShadow: isCompact ? "0 0 12px rgba(0,0,0,.25)" : "none",
+    background: "var(--mantine-color-gray-0)",
+    [border]: "1px solid var(--mantine-color-gray-3)",
+    boxShadow: isCompact ? "0 4px 16px rgba(0, 0, 0, 0.18)" : "none",
   });
 
   const explorer = (
-    <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} />
+    <ProjectExplorer project={project} activePath={activePath} status={projectStatus} onOpenFile={openFile} onRemoveFile={handleRemoveFile} undoBar={fileUndoBar} />
   );
 
   return (
@@ -795,18 +866,22 @@ export function AaronWorkbench(): ReactElement {
     >
       {/* ── Menu bar + ribbon ───────────────────────────────────────── */}
       <div
-        style={{ position: "absolute", top: 0, left: 0, right: 0, height: TOP_BAR_HEIGHT, background: "#f1f3f5", borderBottom: "1px solid #dee2e6", display: "flex", flexDirection: "column" }}
+        style={{ position: "absolute", top: 0, left: 0, right: 0, height: TOP_BAR_HEIGHT, background: "var(--mantine-color-gray-1)", borderBottom: "1px solid var(--mantine-color-gray-3)", display: "flex", flexDirection: "column" }}
         data-testid="top-bar"
       >
         <Group gap="xs" px={6} style={{ height: 30, flexShrink: 0 }} wrap="nowrap">
           <ProjectMenus
             project={project}
-            recent={recent}
-            onNewProject={handleNewProject}
+            stored={stored}
+            onCreate={handleCreateProject}
+            onRename={handleRenameProject}
+            onDuplicate={(n) => void handleDuplicateProject(n)}
+            onDelete={(n) => void handleDeleteProject(n)}
+            onRestore={(p) => void handleRestoreProject(p)}
             onOpen={(f) => void handleOpen(f)}
             onSave={handleSave}
-            onExport={handleExport}
-            onOpenRecent={(n) => void handleOpenRecent(n)}
+            onExport={(n) => void handleExport(n)}
+            onOpenStored={(n) => void handleOpenStored(n)}
             onNewFile={handleNewFile}
             onAddExisting={(f) => void handleAddExisting(f)}
           />
@@ -827,6 +902,7 @@ export function AaronWorkbench(): ReactElement {
         />
       </div>
       <NameModal prompt={namePrompt} onClose={() => setNamePrompt(null)} />
+      <OpenConflictModal conflict={openConflict} />
       <div
         style={{ position: "absolute", top: TOP_BAR_HEIGHT, left: 0, right: 0, bottom: 0, transform: "translateZ(0)" }}
         data-testid="workbench-body"
@@ -840,8 +916,8 @@ export function AaronWorkbench(): ReactElement {
             left: 0,
             right: 0,
             zIndex: 200,
-            background: "#f8f9fa",
-            borderTop: "1px solid #dee2e6",
+            background: "var(--mantine-color-gray-0)",
+            borderTop: "1px solid var(--mantine-color-gray-3)",
             display: "flex",
           }}
           role="tablist"
@@ -855,26 +931,26 @@ export function AaronWorkbench(): ReactElement {
               aria-selected={compactPanel === p}
               onClick={() => setCompactPanel(p)}
               data-testid={`compact-tab-${p}`}
-              aria-label={`Show ${p} panel`}
+              aria-label={`Show ${COMPACT_LABEL[p]}`}
               style={{
                 flex: 1,
-                padding: "6px 4px",
+                minHeight: 40,
                 border: "none",
-                background: compactPanel === p ? "#228be6" : "transparent",
-                color: compactPanel === p ? "#fff" : "#495057",
+                background: compactPanel === p ? "var(--mantine-color-blue-filled)" : "transparent",
+                color: compactPanel === p ? "var(--mantine-color-white)" : "var(--mantine-color-text)",
                 cursor: "pointer",
-                fontSize: 11,
-                fontWeight: compactPanel === p ? 700 : 400,
+                fontSize: 13,
+                fontWeight: compactPanel === p ? 700 : 500,
               }}
             >
-              {p.charAt(0).toUpperCase() + p.slice(1)}
+              {COMPACT_LABEL[p]}
             </button>
           ))}
         </div>
       )}
 
       {/* ── Left dock — Project Explorer ────────────────────────────── */}
-      <Dock position="left" fluid duration={DOCK_MS} dockStyle={dockStyle("borderRight")} dimStyle={DIM} {...dockProps("left", 0.85)}>
+      <Dock position="left" fluid duration={dockMs} dockStyle={dockStyle("borderRight")} dimStyle={DIM} {...dockProps("left", 0.85)}>
         <DockHeader title="Explorer" dock="left" onHide={isCompact ? () => setCompactPanel("center") : () => toggleDock("left")} />
         {explorer}
       </Dock>
@@ -911,6 +987,8 @@ export function AaronWorkbench(): ReactElement {
                   aria-label={`${kind ? KIND_INFO[kind].noun : "File"} ${path}`}
                   title={path}
                   onAuxClick={(e) => { if (e.button === 1) closeTab(path); }}
+                  onKeyDown={(e) => { if (e.key === "Delete") { e.preventDefault(); closeTab(path); } }}
+                  aria-keyshortcuts="Delete"
                   rightSection={
                     <span
                       role="button"
@@ -918,13 +996,14 @@ export function AaronWorkbench(): ReactElement {
                       aria-label={`Close ${path}`}
                       data-testid={`doc-close-${path}`}
                       onClick={(e) => { e.stopPropagation(); closeTab(path); }}
-                      style={{ padding: "0 3px", borderRadius: 3, color: "#868e96", cursor: "pointer" }}
+                      title="Close (Delete key when the tab is focused)"
+                      style={{ padding: "0 4px", borderRadius: 3, color: "var(--mantine-color-dimmed)", cursor: "pointer" }}
                     >
                       {dirty ? "●" : "×"}
                     </span>
                   }
                 >
-                  <span aria-hidden="true" style={{ color: "#868e96", marginRight: 4 }}>{kind ? KIND_ICON[kind] : "?"}</span>
+                  <span aria-hidden="true" style={{ color: "var(--mantine-color-dimmed)", marginRight: 4 }}>{kind ? KIND_ICON[kind] : "?"}</span>
                   {path.split("/").pop()}
                 </Tabs.Tab>
               );
@@ -956,6 +1035,7 @@ export function AaronWorkbench(): ReactElement {
                       onChange={handleDiagramChange}
                       onInteract={handleInteract}
                       onSelect={setSelectedBlock}
+                      onDiagnostics={setDiags}
                       linked={implemented(path)}
                       panMode={panMode}
                       minimap={minimap}
@@ -1047,7 +1127,7 @@ export function AaronWorkbench(): ReactElement {
           data-testid={`dock-reveal-${k}`}
           aria-label={`Show ${DOCK_TITLE[k]}`}
           title={`Show ${DOCK_TITLE[k]} (Ctrl+Alt+${k === "left" ? 1 : 2})`}
-          style={{ ...RAIL_STYLE, [k]: 0, [k === "left" ? "borderRight" : "borderLeft"]: "1px solid #dee2e6" }}
+          style={{ ...RAIL_STYLE, [k]: 0, [k === "left" ? "borderRight" : "borderLeft"]: "1px solid var(--mantine-color-gray-3)" }}
         >
           <span aria-hidden="true">{k === "left" ? "»" : "«"}</span>
           <span style={{ writingMode: "vertical-rl", transform: k === "left" ? "rotate(180deg)" : undefined, letterSpacing: 1 }}>
@@ -1057,13 +1137,14 @@ export function AaronWorkbench(): ReactElement {
       ))}
 
       {/* ── Right dock — Properties ─────────────────────────────────── */}
-      <Dock position="right" fluid duration={DOCK_MS} dockStyle={dockStyle("borderLeft")} dimStyle={DIM} {...dockProps("right", 0.85)}>
+      <Dock position="right" fluid duration={dockMs} dockStyle={dockStyle("borderLeft")} dimStyle={DIM} {...dockProps("right", 0.85)}>
         <DockHeader title="Properties" dock="right" onHide={isCompact ? () => setCompactPanel("center") : () => toggleDock("right")} />
         <PropertiesPanel
           block={shownBlock}
           dictNames={Object.fromEntries(dictEntries.map(({ entry }) => [entry.id, entry.name]))}
           reqs={shownBlock && activePath ? reqsOfBlock(project, activePath, shownBlock.id) : []}
-          diagnostics={modelShown}
+          diagnostics={modelShown ? diags : null}
+          onPickDiagnostic={(id) => activeEditor()?.highlight(id)}
         >
           {blockEditor}
         </PropertiesPanel>
@@ -1101,10 +1182,13 @@ const TOP_BAR_HEIGHT = 112;
 
 const DIM: React.CSSProperties = { background: "rgba(0, 0, 0, 0.25)" };
 
+/** Compact-mode switcher labels: what each drawer holds, not where it sits. */
+const COMPACT_LABEL: Record<PanelKey, string> = { left: "Explorer", center: "Editor", right: "Properties" };
+
 const DOCK_TITLE: Record<DockKey, string> = { left: "Explorer", right: "Properties" };
 
 const RAIL_STYLE: React.CSSProperties = {
-  position: "absolute", top: 0, bottom: 0, width: RAIL, zIndex: 20, background: "#f1f3f5", color: "#495057",
+  position: "absolute", top: 0, bottom: 0, width: RAIL, zIndex: 20, background: "var(--mantine-color-gray-1)", color: "var(--mantine-color-dimmed)",
   border: "none", cursor: "pointer", fontSize: 11, fontWeight: 700, padding: "6px 0",
   display: "flex", flexDirection: "column", alignItems: "center", gap: 8,
 };
@@ -1112,7 +1196,7 @@ const RAIL_STYLE: React.CSSProperties = {
 /** Title strip of a side dock with a hide button. */
 function DockHeader({ title, dock, onHide }: { title: string; dock: DockKey; onHide(): void }): ReactElement {
   return (
-    <Group justify="space-between" px="xs" py={2} style={{ borderBottom: "1px solid #dee2e6", background: "#f1f3f5" }} wrap="nowrap">
+    <Group justify="space-between" px="xs" py={2} style={{ borderBottom: "1px solid var(--mantine-color-gray-3)", background: "var(--mantine-color-gray-1)" }} wrap="nowrap">
       <Text size="xs" fw={700} tt="uppercase" c="dimmed">{title}</Text>
       <ActionIcon size="sm" variant="subtle" color="gray" onClick={onHide} aria-label={`Hide ${title}`} data-testid={`dock-hide-${dock}`}>
         {dock === "left" ? "‹" : "›"}
@@ -1123,12 +1207,13 @@ function DockHeader({ title, dock, onHide }: { title: string; dock: DockKey; onH
 
 // ─── Properties dock (read-only detail of the selection) ───────────────────
 
-function PropertiesPanel({ block, dictNames, reqs, diagnostics, children }: {
+function PropertiesPanel({ block, dictNames, reqs, diagnostics, onPickDiagnostic, children }: {
   block: Block | null;
   dictNames: Record<string, string>;
   reqs: { id: string; title?: string }[];
-  /** Show the active model's diagnostics. */
-  diagnostics: boolean;
+  /** The shown model's diagnostics, or null when no model is on screen. */
+  diagnostics: DiagnosticEntry[] | null;
+  onPickDiagnostic(blockId: string): void;
   /** The block editor (BlockInspector) for the selection. */
   children?: React.ReactNode;
 }): ReactElement {
@@ -1136,11 +1221,11 @@ function PropertiesPanel({ block, dictNames, reqs, diagnostics, children }: {
   return (
     <Stack p="xs" gap="xs" data-testid="right-panel" role="region" aria-label="Inspector — block properties and requirements" style={{ height: "calc(100% - 30px)", overflowY: "auto" }}>
       <Text fw={700} size="sm" id="inspector-panel-first-focusable" tabIndex={-1}>
-        {block ? block.name : "Inspector"}
+        {block ? block.name : "No selection"}
       </Text>
       {block && spec ? (
         <Stack gap={6} data-testid="properties-block">
-          <Text size="xs"><b>{spec.label}</b> <span style={{ color: "#868e96" }}>· {spec.category} · {block.id}</span></Text>
+          <Text size="xs" c="dimmed">{spec.label} · {spec.category} · {block.id}</Text>
           {children}
           {block.kind === "parameter" && !dictNames[String(block.parameters.param_id ?? "")] && (
             <Text size="xs" c="red" data-testid="properties-missing-entry">
@@ -1161,30 +1246,39 @@ function PropertiesPanel({ block, dictNames, reqs, diagnostics, children }: {
           Select a block on the canvas to edit its properties.
         </Text>
       )}
-      {diagnostics && <DiagnosticsPanel />}
+      {diagnostics && <DiagnosticsPanel diagnostics={diagnostics} onPick={onPickDiagnostic} />}
     </Stack>
   );
 }
 
 // ─── Diagnostics of the active model (filled by FlowEditor.runValidation) ──
 
-function DiagnosticsPanel(): ReactElement {
+function DiagnosticsPanel({ diagnostics, onPick }: { diagnostics: DiagnosticEntry[]; onPick(blockId: string): void }): ReactElement {
   return (
     <div
       data-testid="diagnostics-panel"
       role="region"
       aria-label="Diagnostics panel"
-      style={{ fontSize: 11, borderTop: "1px solid #dee2e6", paddingTop: 6 }}
+      style={{ borderTop: "1px solid var(--mantine-color-gray-3)", paddingTop: 8 }}
     >
       <Text size="xs" fw={600}>Diagnostics</Text>
-      <Text size="xs" c="dimmed">Click an entry to highlight the block.</Text>
-      <div
-        id="diagnostics-list"
-        data-testid="diagnostics-list"
-        aria-live="polite"
-        aria-label="Diagram diagnostics"
-        style={{ marginTop: 4 }}
-      />
+      <div id="diagnostics-list" data-testid="diagnostics-list" aria-live="polite" aria-label="Diagram diagnostics" style={{ marginTop: 4 }}>
+        {diagnostics.length === 0 && <Text size="xs" c="green">✓ No errors</Text>}
+        {diagnostics.length > 0 && <Text size="xs" c="dimmed" mb={2}>Click an entry to highlight its block.</Text>}
+        {diagnostics.map((d) => (
+          <UnstyledButton
+            key={d.id}
+            onClick={() => { if (d.block_ids?.length) onPick(d.block_ids[0]); }}
+            data-testid={`diagnostic-${d.id}`}
+            aria-label={`Diagnostic: ${d.message}`}
+            fz="xs"
+            c={d.severity === "error" ? "red" : "orange"}
+            style={{ display: "block", width: "100%", padding: "3px 4px", borderRadius: 4 }}
+          >
+            {d.severity === "error" ? "✗" : "⚠"} {d.message}
+          </UnstyledButton>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1216,6 +1310,8 @@ interface DiagramHandle {
   /** Insert at a screen point (default: the visible canvas center). */
   insertBlock(kind: BlockKind, at?: { x: number; y: number }): InsertBlockResult;
   selectBlock(blockId: string): void;
+  /** Flash `blockId`'s outline (a diagnostic was picked). */
+  highlight(blockId: string): void;
 }
 
 type GenerateResult =
@@ -1304,6 +1400,8 @@ interface FlowEditorProps {
   onInteract: () => void;
   /** The single selected block, or null (drives the property inspector). */
   onSelect: (block: Block | null) => void;
+  /** Diagnostics after every validation (only called while this editor is shown). */
+  onDiagnostics(diags: DiagnosticEntry[]): void;
   /** Blocks linked to a requirement (badge). */
   linked: Set<string>;
   /** Dragging the empty canvas pans it, or draws a selection box. */
@@ -1313,7 +1411,7 @@ interface FlowEditorProps {
   onZoom(zoom: number): void;
 }
 
-function FlowEditor({ editors, path, active, initialModel, onChange, onInteract, onSelect, linked, panMode, minimap, onZoom }: FlowEditorProps): ReactElement {
+function FlowEditor({ editors, path, active, initialModel, onChange, onInteract, onSelect, onDiagnostics, linked, panMode, minimap, onZoom }: FlowEditorProps): ReactElement {
   const { setViewport, getViewport, screenToFlowPosition, zoomIn, zoomOut, zoomTo, fitView } = useReactFlow();
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -1344,6 +1442,7 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
       return insertBlock(kind, pos.x - 60 + k * 24, pos.y - 30 + k * 24);
     },
     selectBlock: (blockId) => selectBlock(blockId),
+    highlight: (blockId) => flash(blockId),
     setBlockType: (blockId, group, type) => setBlockType(blockId, group, type),
     canvas: (op) => {
       const duration = 150;
@@ -1435,49 +1534,13 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
     historyIdxRef.current = sliced.length - 1;
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   function runValidation(n: Node<BlockNodeData>[], e: Edge[]): DiagnosticEntry[] {
     const blocks = nodesToBlocks(n);
     const conns = edgesToConnections(e);
     const diags = validateDiagram(blocks, conns);
     setDiagnostics(diags);
 
-    // Publish to DOM (bottom panel) — only for the editor on screen
-    const listEl = activeRef.current ? document.getElementById("diagnostics-list") : null;
-    if (listEl) {
-      listEl.innerHTML = "";
-      if (diags.length === 0) {
-        const ok = document.createElement("div");
-        ok.textContent = "✓ No errors";
-        ok.style.color = "#2f9e44";
-        ok.style.fontSize = "11px";
-        listEl.appendChild(ok);
-      }
-      for (const d of diags) {
-        const el = document.createElement("button");
-        el.textContent = `${d.severity === "error" ? "✗" : "⚠"} ${d.message}`;
-        el.style.display = "block";
-        el.style.width = "100%";
-        el.style.textAlign = "left";
-        el.style.padding = "2px 4px";
-        el.style.marginBottom = "2px";
-        el.style.border = "none";
-        el.style.background = "transparent";
-        el.style.cursor = "pointer";
-        el.style.fontSize = "11px";
-        el.style.color = d.severity === "error" ? "#c92a2a" : "#e67700";
-        el.setAttribute("data-testid", `diagnostic-${d.id}`);
-        el.setAttribute("aria-label", `Diagnostic: ${d.message}`);
-        el.onclick = () => {
-          // Highlight affected blocks
-          if (d.block_ids?.length) {
-            setHighlightedId(d.block_ids[0]);
-            setTimeout(() => setHighlightedId(null), 2000);
-          }
-        };
-        listEl.appendChild(el);
-      }
-    }
+    if (activeRef.current) onDiagnostics(diags);
 
     return diags;
   }
@@ -1750,6 +1813,12 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
     return { newBlockIds: Array.from(idMap.values()), newConnectionIds };
   }
 
+  /** Outline `blockId` for two seconds. */
+  function flash(blockId: string): void {
+    setHighlightedId(blockId);
+    setTimeout(() => setHighlightedId((h) => (h === blockId ? null : h)), 2000);
+  }
+
   // ── Search blocks ─────────────────────────────────────────────────────────
   function searchBlocks(query: string): { blockId: string | null; matched: boolean } {
     if (!query) return { blockId: null, matched: false };
@@ -1760,8 +1829,7 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
         n.data.block.kind.toLowerCase().includes(q)
     );
     if (found) {
-      setHighlightedId(found.id);
-      setTimeout(() => setHighlightedId(null), 2000);
+      flash(found.id);
       return { blockId: found.id, matched: true };
     }
     return { blockId: null, matched: false };
@@ -1999,8 +2067,8 @@ function FlowEditor({ editors, path, active, initialModel, onChange, onInteract,
             bottom: 16,
             left: "50%",
             transform: "translateX(-50%)",
-            background: "#c92a2a",
-            color: "#fff",
+            background: "var(--mantine-color-red-filled)",
+            color: "var(--mantine-color-white)",
             padding: "6px 14px",
             borderRadius: 4,
             fontSize: 12,

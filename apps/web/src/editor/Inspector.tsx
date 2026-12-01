@@ -94,7 +94,6 @@ export function BlockInspector({ block, onApply, layout = "panel", fieldOverride
 
   return (
     <Stack gap={4} role="group" aria-label={`${spec.label} block properties`} data-testid="block-inspector">
-      {!row && <Text size="sm" fw={700}>{spec.label}</Text>}
       {!row && <Text size="xs" c="dimmed">{spec.description}</Text>}
       {!row && (
         <Text size="xs" c="dimmed" data-testid="inspector-ports">
